@@ -74,6 +74,9 @@ CADENCE_TEST(ConfigRoundTrip) {
     orig.settings.targetWindowLock  = true;
     orig.settings.targetProcessName = "RobloxPlayerBeta.exe";
     orig.settings.checkForUpdates   = false;
+    orig.settings.macrosOnStart     = true;
+    orig.settings.macroToggleHotkey = {HotkeySource::Mouse, VK_XBUTTON1};
+    orig.settings.showMacros        = true;
 
     ProfileManager pm(orig);
     pm.CreateFromCurrent("Unit Test Preset");
@@ -100,6 +103,8 @@ CADENCE_TEST(ConfigRoundTrip) {
     CADENCE_CHECK(loaded.settings.targetWindowLock && loaded.settings.targetProcessName == "RobloxPlayerBeta.exe",
                   "Target window lock preserved");
     CADENCE_CHECK(!loaded.settings.checkForUpdates, "checkForUpdates setting preserved");
+    CADENCE_CHECK(loaded.settings.macrosOnStart && loaded.settings.showMacros &&
+                  loaded.settings.macroToggleHotkey == orig.settings.macroToggleHotkey, "Macro settings preserved");
     CADENCE_CHECK(loaded.profiles.size() == orig.profiles.size(), "All profiles preserved");
 
     std::error_code ec;

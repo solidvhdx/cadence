@@ -47,9 +47,14 @@ public:
 
     // Precision Craft Primitives
     void Clear(D2D1_COLOR_F color);
+
+    // World transform for everything drawn afterwards (BeginFrame resets it to identity)
+    void SetTransform(const D2D1_MATRIX_3X2_F& transform);
+    [[nodiscard]] D2D1_MATRIX_3X2_F Transform() const;
     void FillRect(D2D1_RECT_F rc, D2D1_COLOR_F color);
     void FillRoundedRect(D2D1_RECT_F rc, float radius, D2D1_COLOR_F color);
     void DrawRoundedRect(D2D1_RECT_F rc, float radius, D2D1_COLOR_F color, float strokeWidth = 1.0f);
+    void DrawDashedRoundedRect(D2D1_RECT_F rc, float radius, D2D1_COLOR_F color, float strokeWidth = 1.0f);
     void DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F color, float strokeWidth = 1.0f);
     void FillCircle(float cx, float cy, float r, D2D1_COLOR_F color);
     void DrawCircle(float cx, float cy, float r, D2D1_COLOR_F color, float strokeWidth = 1.0f);
@@ -72,6 +77,13 @@ public:
     void DrawChevron(float cx, float cy, float size, bool up, D2D1_COLOR_F color);
     void DrawMinimizeIcon(float cx, float cy, D2D1_COLOR_F color);
     void DrawCloseIcon(float cx, float cy, D2D1_COLOR_F color);
+    // Two circling arrows (switches between the autoclicker and macros), turned by angleDeg around its centre
+    void DrawSwapIcon(float cx, float cy, float size, float angleDeg, D2D1_COLOR_F color);
+    void DrawSearchIcon(float cx, float cy, D2D1_COLOR_F color);
+    void DrawPlusIcon(float cx, float cy, float size, D2D1_COLOR_F color);
+    void DrawImportIcon(float cx, float cy, D2D1_COLOR_F color);
+    void DrawMoreIcon(float cx, float cy, D2D1_COLOR_F color);   // three dots
+    void DrawPencilIcon(float cx, float cy, D2D1_COLOR_F color);
     void DrawSparkline(D2D1_RECT_F rc, std::span<const float> values, float targetVal, D2D1_COLOR_F lineColor);
 
 private:

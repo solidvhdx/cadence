@@ -1,6 +1,8 @@
 #include "ui/MainWindow.hpp"
 #include "ui/UiHelpers.hpp"
 
+#include "core/MacroWin32.hpp"
+
 #include <dwmapi.h>
 #include <windowsx.h>
 
@@ -50,6 +52,8 @@ MainWindow::MainWindow() {
 
     m_profiles = std::make_unique<ProfileManager>(m_config);
     EnsureUniqueHotkeys();
+    LoadMacros();
+    m_macroSide = m_config.settings.showMacros;
     m_modeAnimT   = static_cast<float>(m_config.activeMode);
     m_jitterAnimT = (m_config.activeMode == OperatingMode::CPS ? m_config.cps.jitterEnabled : m_config.kps.jitterEnabled) ? 1.0f : 0.0f;
 }
@@ -69,6 +73,21 @@ void MainWindow::EnsureUniqueHotkeys() {
             }
         }
     }
+    // The macros on/off key may not take any of the others either
+    auto takenByOthers = [&](const HotkeyBinding& hk) {
+        const bool plainClick = hk.source == HotkeySource::Mouse && (hk.code == VK_LBUTTON || hk.code == VK_RBUTTON);
+        return plainClick || collides(hk) || hk == m_config.settings.panicHotkey;
+    };
+    if (takenByOthers(m_config.settings.macroToggleHotkey)) {
+        const uint16_t candidates[] = {VK_HOME, VK_END, VK_INSERT, VK_PRIOR, VK_NEXT, VK_F9, VK_F10};
+        for (uint16_t vk : candidates) {
+            HotkeyBinding cand{HotkeySource::Keyboard, vk};
+            if (!takenByOthers(cand)) {
+                m_config.settings.macroToggleHotkey = cand;
+                break;
+            }
+        }
+    }
 }
 
 void MainWindow::ShowToast(std::wstring text, bool isDanger) {
@@ -80,6 +99,7 @@ void MainWindow::ShowToast(std::wstring text, bool isDanger) {
 }
 
 MainWindow::~MainWindow() {
+    m_macroEngine.reset(); // stops and joins every running macro
     StopUpdateWorkers();
     RemoveTrayIcon();
     m_hotkeys.Shutdown();
@@ -263,13 +283,29 @@ bool MainWindow::Create(HINSTANCE hInstance, bool previewUpdate) {
         if (m_editingRate || m_namingProfile || m_updateModalOpen || m_systemDialogOpen) return;
         m_engine.HandleHotkeyRelease(OperatingMode::KPS);
     };
-    cbs.onPanicStop  = [this]() {
-        m_engine.PanicStop();
-        ShowToast(L"Halted — all inputs released", true);
-    };
+    cbs.onPanicStop  = [this]() { PanicStopAll(); };
+    cbs.onRawInput   = [this](bool isMouse, uint16_t code, bool isDown) { OnMacroRawInput(isMouse, code, isDown); };
     m_hotkeys.Initialize(m_hwnd, std::move(cbs));
 
+    m_macroEngine = std::make_unique<macro::MacroEngine>(
+        [] { return std::make_unique<macro::Win32InputSink>(); },
+        [] { return std::make_unique<macro::Win32MacroClock>(); },
+        [hwnd = m_hwnd]() { PostMessageW(hwnd, WM_APP_MACRO_STATE, 0, 0); });
+    m_macroEngine->SetMacros(m_macroProject.macros);
+    m_macrosEnabled = m_config.settings.macrosOnStart;
+    m_macroEngine->SetEnabled(m_macrosEnabled);
+    m_macroEngine->SetInputSuspended(GetForegroundWindow() == m_hwnd); // triggers sleep while Cadence has focus
+
+    // Macro files can be dropped onto the window; an elevated window must allow the drop messages explicitly
+    if (m_isElevated) {
+        ChangeWindowMessageFilterEx(m_hwnd, WM_DROPFILES, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(m_hwnd, WM_COPYDATA, MSGFLT_ALLOW, nullptr);
+        ChangeWindowMessageFilterEx(m_hwnd, 0x0049 /* WM_COPYGLOBALDATA */, MSGFLT_ALLOW, nullptr);
+    }
+    DragAcceptFiles(m_hwnd, TRUE);
+
     SyncEngineAndHotkeys();
+    UpdatePanicFallback();
     SetAlwaysOnTop(m_config.settings.alwaysOnTop);
     m_msgTaskbarCreated = RegisterWindowMessageW(L"TaskbarCreated");
     InitTrayIcon();
@@ -311,6 +347,9 @@ void MainWindow::ApplyWindowChrome() {
 }
 
 float MainWindow::ComputeDesiredHeightDip() const noexcept {
+    if (m_macroSide) {
+        return ComputeMacroHeightDip();
+    }
     // Titlebar(40) + Mode/Tabs(84) + Footer(84) = 208 base
     constexpr float base = 208.0f;
     if (m_tab == ViewTab::Telemetry) {
@@ -370,13 +409,17 @@ void MainWindow::InitTrayIcon() {
 void MainWindow::UpdateTrayIconState() {
     if (!m_hwnd || !m_trayAdded) return;
     const EngineState st = m_engine.State();
+    const size_t macrosRunning = m_macroEngine ? m_macroEngine->RunningCount() : 0;
     NOTIFYICONDATAW nid{};
     nid.cbSize = sizeof(nid);
     nid.hWnd   = m_hwnd;
     nid.uID    = 1;
     nid.uFlags = NIF_ICON | NIF_TIP;
 
-    if (st == EngineState::Active) {
+    if (macrosRunning > 0 && st != EngineState::Active) {
+        nid.hIcon = m_iconSmallActive;
+        wcscpy_s(nid.szTip, L"Cadence — Macro running");
+    } else if (st == EngineState::Active) {
         nid.hIcon = m_iconSmallActive;
         wcscpy_s(nid.szTip, L"Cadence — Running");
     } else if (st == EngineState::Armed || st == EngineState::Paused) {
@@ -434,7 +477,7 @@ void MainWindow::ShowTrayContextMenu() {
     DestroyMenu(menu);
 
     if (cmd == 1001) ShowFromTray();
-    else if (cmd == 1002) m_engine.PanicStop();
+    else if (cmd == 1002) PanicStopAll();
     else if (cmd == 1003) DestroyWindow(m_hwnd);
 }
 
@@ -497,6 +540,25 @@ void MainWindow::StepAnimations() {
         if (m_toastMs > 0.0f) stillMoving = true;
     }
 
+    if (m_flipping) {
+        m_flipT = std::min(1.0f, m_flipT + 16.0f / kFlipDurationMs);
+        m_swapIconAngle = m_swapIconStartAngle - 180.0f * EaseInOutCubic(m_flipT);
+        if (!m_flipSwapped && m_flipT >= 0.5f) {
+            // Edge-on: switch the content and the window height while nothing of either side is visible
+            m_flipSwapped = true;
+            m_macroSide   = m_flipToMacros;
+            m_config.settings.showMacros = m_macroSide;
+            SaveConfigNow();
+            UpdateWindowSizeForLayout();
+        }
+        if (m_flipT >= 1.0f) {
+            m_flipping = false;
+            m_swapIconAngle = std::fmod(m_swapIconAngle, 360.0f);
+        } else {
+            stillMoving = true;
+        }
+    }
+
     if (m_updateDownloading && m_updateShared) {
         m_updateAnimPhase += 0.022f;
         if (m_updateAnimPhase >= 1.0f) m_updateAnimPhase -= 1.0f;
@@ -526,6 +588,9 @@ void MainWindow::StepAnimations() {
 }
 
 D2D1_COLOR_F MainWindow::ActiveAccent(bool hover) const noexcept {
+    if (m_macroSide) {
+        return hover ? ThemeTokens::kAccentMacroHover : ThemeTokens::kAccentMacro;
+    }
     if (m_config.activeMode == OperatingMode::CPS) {
         return hover ? ThemeTokens::kAccentCpsHover : ThemeTokens::kAccentCps;
     }
@@ -598,7 +663,7 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             const float dipY = PxToDip(pt.y);
             // Dynamic titlebar drag zone (full left/middle titlebar when update modal is open)
             const float dragLeft  = m_updateModalOpen ? 0.0f : (m_profileBtnRight + 4.0f);
-            const float dragRight = m_updateModalOpen ? (m_widthDip - 58.0f) : (m_widthDip - 96.0f);
+            const float dragRight = m_updateModalOpen ? (m_widthDip - 58.0f) : (m_widthDip - 128.0f);
             if (dipY >= 0.0f && dipY <= ThemeTokens::kTitlebarHeight &&
                 dipX >= dragLeft && dipX <= dragRight) {
                 return HTCAPTION;
@@ -645,9 +710,17 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ACTIVATE: {
             const bool active = (LOWORD(wParam) != WA_INACTIVE);
             m_engine.NotifyAppFocusChanged(active);
+            // Triggers sleep while Cadence or one of its dialogs has focus: the macro would type into Cadence
+            if (m_macroEngine) m_macroEngine->SetInputSuspended(active || m_systemDialogOpen);
             if (!active) {
                 if (m_profileOpen)   { m_profileOpen = false; m_namingProfile = false; }
                 if (m_editingRate)   { CommitRateEdit(); }
+                m_searchFocused = false;
+                // A dialog of Cadence taking focus is not the user switching to the game
+                if (!m_pendingRunId.empty() && m_macroEngine && !m_systemDialogOpen) {
+                    const std::string id = std::exchange(m_pendingRunId, {});
+                    if (GetTickCount64() - m_pendingRunSinceMs <= 30'000ULL) m_macroEngine->Start(id, 1);
+                }
                 RequestRender();
             }
             return 0;
@@ -662,11 +735,34 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_APP_STATE_CHANGED:
-            // Hold the global kill-key registration only while something can actually be stopped
-            m_hotkeys.SetPanicFallbackEnabled(m_engine.State() != EngineState::Idle);
+            UpdatePanicFallback();
             UpdateTrayIconState();
             UpdateTelemetryTimer();
             RequestRender();
+            return 0;
+
+        case WM_APP_MACRO_STATE:
+            OnMacroStateChanged();
+            return 0;
+
+        case WM_DROPFILES: {
+            const auto drop = reinterpret_cast<HDROP>(wParam);
+            std::vector<std::filesystem::path> files;
+            const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+            for (UINT i = 0; i < count && i < 64; ++i) {
+                const UINT len = DragQueryFileW(drop, i, nullptr, 0);
+                std::wstring path(len, L'\0');
+                if (len > 0 && DragQueryFileW(drop, i, path.data(), len + 1) == len) files.emplace_back(path);
+            }
+            DragFinish(drop);
+            if (files.empty() || m_updateModalOpen) return 0;
+            if (!m_macroSide && !m_flipping) FlipSide();
+            ImportMacroFiles(files);
+            return 0;
+        }
+
+        case WM_RBUTTONUP:
+            HandleRButtonUp(PxToDip(GET_X_LPARAM(lParam)), PxToDip(GET_Y_LPARAM(lParam)));
             return 0;
 
         case WM_APP_TRAY_ICON:
@@ -819,6 +915,7 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_DESTROY:
+            m_macroEngine.reset(); // every change is saved when it happens
             StopUpdateWorkers();
             m_engine.SetStateChangedCallback(nullptr);
             m_engine.SetAppWindow(nullptr);

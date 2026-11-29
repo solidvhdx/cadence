@@ -23,6 +23,13 @@ namespace cadence::ui {
 
 inline constexpr double kMaxRate = 500.0;
 
+// The window turns over in this time when switching between the autoclicker and the macros
+inline constexpr float kFlipDurationMs = 560.0f;
+
+[[nodiscard]] inline float EaseInOutCubic(float t) noexcept {
+    return t < 0.5f ? 4.0f * t * t * t : 1.0f - (-2.0f * t + 2.0f) * (-2.0f * t + 2.0f) * (-2.0f * t + 2.0f) / 2.0f;
+}
+
 // Piecewise slider curve: 0..50% maps 0.5..50.0 (fine control), 50..100% maps 50.0..500.0
 [[nodiscard]] inline float RateToSliderT(double rate) noexcept {
     rate = std::clamp(rate, 0.5, kMaxRate);

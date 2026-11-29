@@ -14,6 +14,9 @@ struct HotkeyCallbacks {
     std::function<void()> onKpsPress;
     std::function<void()> onKpsRelease;
     std::function<void()> onPanicStop;
+    // Every physical key / mouse transition (auto-repeat removed, not while capturing), for macro triggers.
+    // Mouse buttons use VK_LBUTTON..VK_XBUTTON2; wheel notches use the macro::kWheel* codes (press + release).
+    std::function<void(bool isMouse, uint16_t code, bool isDown)> onRawInput;
 };
 
 class HotkeyManager {

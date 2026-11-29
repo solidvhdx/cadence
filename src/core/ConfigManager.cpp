@@ -223,7 +223,7 @@ std::filesystem::path ConfigManager::DefaultConfigPath() {
 std::string ConfigManager::Serialize(const AppConfig& config) {
     const auto& s = config.settings;
     std::string settingsJson = std::format(
-        R"({{"hybridQpcTimer":{},"disablePowerThrottle":{},"mmcssPriority":{},"stopOnSelfFocus":{},"targetWindowLock":{},"targetProcessName":{},"minimizeToTray":{},"alwaysOnTop":{},"checkForUpdates":{},"panicHotkey":{}}})",
+        R"({{"hybridQpcTimer":{},"disablePowerThrottle":{},"mmcssPriority":{},"stopOnSelfFocus":{},"targetWindowLock":{},"targetProcessName":{},"minimizeToTray":{},"alwaysOnTop":{},"checkForUpdates":{},"panicHotkey":{},"macrosOnStart":{},"macroToggleHotkey":{},"showMacros":{}}})",
         s.hybridQpcTimer ? "true" : "false",
         s.disablePowerThrottle ? "true" : "false",
         s.mmcssPriority ? "true" : "false",
@@ -233,7 +233,10 @@ std::string ConfigManager::Serialize(const AppConfig& config) {
         s.minimizeToTray ? "true" : "false",
         s.alwaysOnTop ? "true" : "false",
         s.checkForUpdates ? "true" : "false",
-        WriteHotkey(s.panicHotkey)
+        WriteHotkey(s.panicHotkey),
+        s.macrosOnStart ? "true" : "false",
+        WriteHotkey(s.macroToggleHotkey),
+        s.showMacros ? "true" : "false"
     );
 
     std::string profilesJson = "[";
@@ -288,6 +291,9 @@ bool ConfigManager::Deserialize(const std::string& jsonText, AppConfig& outConfi
         outConfig.settings.alwaysOnTop          = GetBool(so, "alwaysOnTop", false);
         outConfig.settings.checkForUpdates      = GetBool(so, "checkForUpdates", true);
         outConfig.settings.panicHotkey          = ReadHotkey(so, "panicHotkey", outConfig.settings.panicHotkey);
+        outConfig.settings.macrosOnStart        = GetBool(so, "macrosOnStart", false);
+        outConfig.settings.macroToggleHotkey    = ReadHotkey(so, "macroToggleHotkey", outConfig.settings.macroToggleHotkey);
+        outConfig.settings.showMacros           = GetBool(so, "showMacros", false);
     }
     if (auto it = o.find("profiles"); it != o.end() && it->second.IsArray()) {
         outConfig.profiles.clear();

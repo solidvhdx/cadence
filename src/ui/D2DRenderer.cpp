@@ -295,6 +295,21 @@ void D2DRenderer::DrawRoundedRect(D2D1_RECT_F rc, float radius, D2D1_COLOR_F col
     m_rt->DrawRoundedRectangle(D2D1::RoundedRect(inset, radius, radius), Brush(color), strokeWidth);
 }
 
+void D2DRenderer::DrawDashedRoundedRect(D2D1_RECT_F rc, float radius, D2D1_COLOR_F color, float strokeWidth) {
+    D2D1_RECT_F inset = {rc.left + 0.5f, rc.top + 0.5f, rc.right - 0.5f, rc.bottom - 0.5f};
+    m_rt->DrawRoundedRectangle(D2D1::RoundedRect(inset, radius, radius), Brush(color), strokeWidth, m_dashedStroke.Get());
+}
+
+void D2DRenderer::SetTransform(const D2D1_MATRIX_3X2_F& transform) {
+    if (m_rt) m_rt->SetTransform(transform);
+}
+
+D2D1_MATRIX_3X2_F D2DRenderer::Transform() const {
+    D2D1_MATRIX_3X2_F m = D2D1::Matrix3x2F::Identity();
+    if (m_rt) m_rt->GetTransform(&m);
+    return m;
+}
+
 void D2DRenderer::DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F color, float strokeWidth) {
     const bool isHorizontal = (std::abs(y1 - y2) < 0.01f);
     const bool isVertical   = (std::abs(x1 - x2) < 0.01f);
@@ -439,6 +454,81 @@ void D2DRenderer::DrawCloseIcon(float cx, float cy, D2D1_COLOR_F color) {
     auto* s = m_roundStroke.Get();
     m_rt->DrawLine({cx - 4.0f, cy - 4.0f}, {cx + 4.0f, cy + 4.0f}, b, 1.25f, s);
     m_rt->DrawLine({cx + 4.0f, cy - 4.0f}, {cx - 4.0f, cy + 4.0f}, b, 1.25f, s);
+}
+
+void D2DRenderer::DrawSwapIcon(float cx, float cy, float size, float angleDeg, D2D1_COLOR_F color) {
+    // Drawn in a 16 x 16 design grid centred on (8, 8), then scaled, turned and placed at (cx, cy)
+    const float k = size / 16.0f;
+    const auto P = [&](float x, float y) { return D2D1::Point2F(cx + (x - 8.0f) * k, cy + (y - 8.0f) * k); };
+
+    ComPtr<ID2D1PathGeometry> geo;
+    if (FAILED(m_d2dFactory->CreatePathGeometry(&geo))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geo->Open(&sink))) return;
+    const D2D1_SIZE_F radius = D2D1::SizeF(5.5f * k, 5.5f * k);
+    // Upper arc with its arrow head on the left
+    sink->BeginFigure(P(13.2f, 6.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddArc(D2D1::ArcSegment(P(3.4f, 4.6f), radius, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    sink->BeginFigure(P(3.2f, 2.2f), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLine(P(3.2f, 4.8f));
+    sink->AddLine(P(5.8f, 4.8f));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    // Lower arc with its arrow head on the right
+    sink->BeginFigure(P(2.8f, 9.8f), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddArc(D2D1::ArcSegment(P(12.6f, 11.4f), radius, 0.0f, D2D1_SWEEP_DIRECTION_COUNTER_CLOCKWISE, D2D1_ARC_SIZE_SMALL));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    sink->BeginFigure(P(12.8f, 13.8f), D2D1_FIGURE_BEGIN_HOLLOW);
+    sink->AddLine(P(12.8f, 11.2f));
+    sink->AddLine(P(10.2f, 11.2f));
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) return;
+
+    D2D1_MATRIX_3X2_F previous{};
+    m_rt->GetTransform(&previous);
+    m_rt->SetTransform(D2D1::Matrix3x2F::Rotation(angleDeg, D2D1::Point2F(cx, cy)) * previous);
+    m_rt->DrawGeometry(geo.Get(), Brush(color), 1.45f, m_roundStroke.Get());
+    m_rt->SetTransform(previous);
+}
+
+void D2DRenderer::DrawSearchIcon(float cx, float cy, D2D1_COLOR_F color) {
+    auto* b = Brush(color);
+    m_rt->DrawEllipse(D2D1::Ellipse(D2D1::Point2F(cx - 1.0f, cy - 1.0f), 4.2f, 4.2f), b, 1.35f);
+    m_rt->DrawLine({cx + 2.1f, cy + 2.1f}, {cx + 5.0f, cy + 5.0f}, b, 1.35f, m_roundStroke.Get());
+}
+
+void D2DRenderer::DrawPlusIcon(float cx, float cy, float size, D2D1_COLOR_F color) {
+    const float h = size * 0.5f;
+    auto* b = Brush(color);
+    m_rt->DrawLine({cx - h, cy}, {cx + h, cy}, b, 1.4f, m_roundStroke.Get());
+    m_rt->DrawLine({cx, cy - h}, {cx, cy + h}, b, 1.4f, m_roundStroke.Get());
+}
+
+void D2DRenderer::DrawImportIcon(float cx, float cy, D2D1_COLOR_F color) {
+    auto* b = Brush(color);
+    auto* s = m_roundStroke.Get();
+    m_rt->DrawLine({cx, cy - 6.0f}, {cx, cy + 2.0f}, b, 1.4f, s);
+    m_rt->DrawLine({cx - 3.5f, cy - 1.5f}, {cx, cy + 2.0f}, b, 1.4f, s);
+    m_rt->DrawLine({cx + 3.5f, cy - 1.5f}, {cx, cy + 2.0f}, b, 1.4f, s);
+    m_rt->DrawLine({cx - 5.5f, cy + 3.0f}, {cx - 5.5f, cy + 5.5f}, b, 1.4f, s);
+    m_rt->DrawLine({cx - 5.5f, cy + 5.5f}, {cx + 5.5f, cy + 5.5f}, b, 1.4f, s);
+    m_rt->DrawLine({cx + 5.5f, cy + 5.5f}, {cx + 5.5f, cy + 3.0f}, b, 1.4f, s);
+}
+
+void D2DRenderer::DrawMoreIcon(float cx, float cy, D2D1_COLOR_F color) {
+    FillCircle(cx - 4.5f, cy, 1.3f, color);
+    FillCircle(cx, cy, 1.3f, color);
+    FillCircle(cx + 4.5f, cy, 1.3f, color);
+}
+
+void D2DRenderer::DrawPencilIcon(float cx, float cy, D2D1_COLOR_F color) {
+    auto* b = Brush(color);
+    auto* s = m_roundStroke.Get();
+    m_rt->DrawLine({cx - 4.5f, cy + 4.5f}, {cx + 3.0f, cy - 3.0f}, b, 1.35f, s);
+    m_rt->DrawLine({cx + 3.0f, cy - 3.0f}, {cx + 4.6f, cy - 1.4f}, b, 1.35f, s);
+    m_rt->DrawLine({cx + 4.6f, cy - 1.4f}, {cx - 2.9f, cy + 6.1f}, b, 1.35f, s);
+    m_rt->DrawLine({cx - 2.9f, cy + 6.1f}, {cx - 5.0f, cy + 6.5f}, b, 1.35f, s);
+    m_rt->DrawLine({cx - 5.0f, cy + 6.5f}, {cx - 4.5f, cy + 4.5f}, b, 1.35f, s);
 }
 
 void D2DRenderer::DrawSparkline(D2D1_RECT_F rc, std::span<const float> values, float targetVal, D2D1_COLOR_F lineColor) {

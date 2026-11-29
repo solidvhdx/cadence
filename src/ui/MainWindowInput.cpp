@@ -66,8 +66,12 @@ void MainWindow::HandleLButtonDown(float dipX, float dipY) {
         if (PtInRectF(it->rect, dipX, dipY)) {
             hitPopover = it->isPopover || it->id == "profile_btn";
             if (m_editingRate && it->id != "rate_edit") CommitRateEdit();
-            if (m_captureKind != CaptureKind::None &&
-                it->id != "hk_cap" && it->id != "kps_key" && it->id != "seq_add" && it->id != "set_panic") {
+            if (m_searchFocused && it->id != "m_search") {
+                m_searchFocused = false;
+                RequestRender();
+            }
+            if (m_captureKind != CaptureKind::None && it->id != "hk_cap" && it->id != "kps_key" &&
+                it->id != "seq_add" && it->id != "set_panic" && it->id != "mset_hk") {
                 m_hotkeys.CancelCapture();
             }
             if (it->isSlider) {
@@ -84,6 +88,10 @@ void MainWindow::HandleLButtonDown(float dipX, float dipY) {
     if (m_updateModalOpen) return;
     if (m_captureKind != CaptureKind::None) m_hotkeys.CancelCapture();
     if (m_editingRate) CommitRateEdit();
+    if (m_searchFocused) {
+        m_searchFocused = false;
+        RequestRender();
+    }
     if (m_profileOpen && !hitPopover) {
         m_profileOpen   = false;
         m_namingProfile = false;
@@ -101,7 +109,14 @@ void MainWindow::HandleLButtonUp() {
 }
 
 void MainWindow::HandleMouseWheel(int delta) {
-    if (m_updateModalOpen || m_editingRate) return;
+    if (m_updateModalOpen || m_editingRate || m_flipping) return;
+    if (m_macroSide) {
+        if (m_macroTab == MacroTab::List) {
+            m_macroScroll = std::max(0, m_macroScroll + ((delta > 0) ? -1 : 1)); // clamped when the list is drawn
+            RequestRender();
+        }
+        return;
+    }
     if (m_profileOpen) {
         m_profileScroll += (delta > 0) ? -1 : 1;
         RequestRender();
@@ -133,10 +148,20 @@ void MainWindow::HandleCharInput(wchar_t ch) {
             m_profileNameBuf.push_back(ch);
             RequestRender();
         }
+    } else if (m_searchFocused) {
+        if (ch >= 32 && ch != 127 && m_macroSearch.size() < 40) {
+            m_macroSearch.push_back(ch);
+            m_macroScroll = 0;
+            RequestRender();
+        }
     }
 }
 
 void MainWindow::HandleKeyDown(WPARAM vk) {
+    if (vk == VK_TAB && (GetKeyState(VK_CONTROL) & 0x8000) && !m_updateModalOpen) {
+        FlipSide(); // Ctrl+Tab turns the window over
+        return;
+    }
     if (m_updateModalOpen) {
         if (vk == VK_ESCAPE) {
             if (m_updateDownloading) {
@@ -172,6 +197,26 @@ void MainWindow::HandleKeyDown(WPARAM vk) {
             m_profileNameBuf.pop_back();
             RequestRender();
         }
+        return;
+    }
+    if (m_searchFocused) {
+        if (vk == VK_RETURN) {
+            m_searchFocused = false;
+        } else if (vk == VK_ESCAPE) {
+            if (m_macroSearch.empty()) m_searchFocused = false;
+            m_macroSearch.clear();
+            m_macroScroll = 0;
+        } else if (vk == VK_BACK && !m_macroSearch.empty()) {
+            m_macroSearch.pop_back();
+            if (!m_macroSearch.empty() && IS_LOW_SURROGATE(m_macroSearch.back())) m_macroSearch.pop_back();
+            m_macroScroll = 0;
+        }
+        RequestRender();
+        return;
+    }
+    if (m_macroSide && !m_flipping && m_macroTab == MacroTab::List && (GetKeyState(VK_CONTROL) & 0x8000) && vk == 'F') {
+        m_searchFocused = true; // Ctrl+F jumps to the search field
+        RequestRender();
     }
 }
 
@@ -201,8 +246,10 @@ void MainWindow::BeginKeyCapture(CaptureKind kind) {
     // While capturing, every key (including the Emergency Kill hotkey) is consumed as the new binding,
     // so the engine must never keep clicking/pressing during capture.
     m_engine.Stop();
+    if (m_macroEngine) m_macroEngine->StopAll();
     m_captureKind = kind;
-    const bool allowMouse = (kind == CaptureKind::ModeHotkey || kind == CaptureKind::PanicHotkey);
+    const bool allowMouse = (kind == CaptureKind::ModeHotkey || kind == CaptureKind::PanicHotkey ||
+                             kind == CaptureKind::MacroToggleHotkey);
     m_hotkeys.BeginCapture(allowMouse, [this, kind](HotkeyBinding hk) {
         m_captureKind = CaptureKind::None;
 
@@ -210,6 +257,10 @@ void MainWindow::BeginKeyCapture(CaptureKind kind) {
             // Strict conflict guard: Mouse/Keyboard trigger may NOT match Emergency Kill hotkey
             if (hk == m_config.settings.panicHotkey) {
                 ShowToast(L"Hotkey reserved for Emergency Kill", true);
+                return;
+            }
+            if (hk == m_config.settings.macroToggleHotkey) {
+                ShowToast(L"Hotkey already turns the macros on and off", true);
                 return;
             }
             if (m_config.activeMode == OperatingMode::CPS) m_config.cps.hotkey = hk;
@@ -221,11 +272,21 @@ void MainWindow::BeginKeyCapture(CaptureKind kind) {
                 m_config.kps.sequenceVks.push_back(hk.code);
             }
         } else if (kind == CaptureKind::PanicHotkey) {
-            if (hk == m_config.cps.hotkey || hk == m_config.kps.hotkey) {
+            if (hk == m_config.cps.hotkey || hk == m_config.kps.hotkey || hk == m_config.settings.macroToggleHotkey) {
                 ShowToast(L"Kill hotkey must be unique", true);
                 return;
             }
             m_config.settings.panicHotkey = hk;
+        } else if (kind == CaptureKind::MacroToggleHotkey) {
+            if (hk.source == HotkeySource::Mouse && (hk.code == VK_LBUTTON || hk.code == VK_RBUTTON)) {
+                ShowToast(L"Left and right click can't turn the macros on and off", true);
+                return;
+            }
+            if (hk == m_config.cps.hotkey || hk == m_config.kps.hotkey || hk == m_config.settings.panicHotkey) {
+                ShowToast(L"Hotkey is already used by the autoclicker or the kill switch", true);
+                return;
+            }
+            m_config.settings.macroToggleHotkey = hk;
         }
         ApplyConfigChange();
     }, [this]() {

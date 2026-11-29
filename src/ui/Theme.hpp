@@ -44,6 +44,11 @@ struct ThemeTokens {
     static constexpr D2D1_COLOR_F kAccentCpsHover = HexColor(0x8B6EFF);
     static constexpr D2D1_COLOR_F kAccentKps      = HexColor(0x9B6BFF);
     static constexpr D2D1_COLOR_F kAccentKpsHover = HexColor(0xAA7FFF);
+    // The macro side of the window is blue, so it is clear at a glance which side is showing
+    static constexpr D2D1_COLOR_F kAccentMacro      = HexColor(0x3F6FE8);
+    static constexpr D2D1_COLOR_F kAccentMacroHover = HexColor(0x5580F0);
+    static constexpr D2D1_COLOR_F kAccentMacroText  = HexColor(0x7FA0F7);
+    static constexpr D2D1_COLOR_F kFlipBackdrop     = HexColor(0x060608);
 
     // Semantic status colors
     static constexpr D2D1_COLOR_F kEmerald       = HexColor(0x10B981);

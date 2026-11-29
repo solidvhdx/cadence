@@ -5,14 +5,18 @@
 
 #include "core/Macro.hpp"
 #include "core/MacroFormat.hpp"
+#include "core/MacroEngine.hpp"
 #include "core/MacroImport.hpp"
 #include "core/MacroRunner.hpp"
 
 #include <algorithm>
 #include <charconv>
+#include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <set>
 #include <string>
@@ -670,4 +674,223 @@ CADENCE_TEST(MacroRunnerGlide) {
         }
     }
     CADENCE_CHECK(sumX == -40 && sumY == 7, "Relative glide steps add up to the full distance");
+}
+
+// ---------------------------------------------------------------------------
+// Engine (real threads, real time; short waits so the tests stay fast)
+// ---------------------------------------------------------------------------
+namespace {
+
+class RealClock final : public MacroClock {
+public:
+    int64_t NowMicros() override {
+        return std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    }
+    bool SleepUntil(int64_t deadline, std::stop_token stop) override {
+        std::mutex m;
+        std::condition_variable_any cv;
+        std::unique_lock lock(m);
+        const std::chrono::steady_clock::time_point until{std::chrono::microseconds{deadline}};
+        cv.wait_until(lock, stop, until, [] { return false; });
+        return !stop.stop_requested();
+    }
+};
+
+struct SharedLog {
+    std::mutex               mtx;
+    std::vector<std::string> events;
+
+    void Add(std::string e) {
+        std::scoped_lock lock(mtx);
+        events.push_back(std::move(e));
+    }
+    size_t Count(const std::string& e) {
+        std::scoped_lock lock(mtx);
+        return static_cast<size_t>(std::count(events.begin(), events.end(), e));
+    }
+};
+
+class SharedSink final : public InputSink {
+public:
+    explicit SharedSink(SharedLog& log) : m_log(log) {}
+    bool MoveAbsolute(int32_t, int32_t) override { return true; }
+    bool MoveRelative(int32_t, int32_t) override { return true; }
+    bool Button(MouseButtonId, bool) override { return true; }
+    bool Wheel(int32_t, bool) override { return true; }
+    bool Key(uint16_t vk, bool down, bool) override {
+        m_log.Add(std::format("key {} {}", vk, down ? "down" : "up"));
+        return true;
+    }
+    bool Char(char32_t) override { return true; }
+    std::optional<ScreenPoint> CursorPos() override { return std::nullopt; }
+    void ReleaseAll() override { m_log.Add("release-all"); }
+
+private:
+    SharedLog& m_log;
+};
+
+template <typename Pred>
+bool WaitFor(Pred pred) {
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (std::chrono::steady_clock::now() < until) {
+        if (pred()) return true;
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    return pred();
+}
+
+Macro EngineMacro(const char* id, Trigger trigger, std::vector<Action> actions, bool enabled = true) {
+    Macro m;
+    m.id      = id;
+    m.name    = id;
+    m.enabled = enabled;
+    m.trigger = trigger;
+    m.actions = std::move(actions);
+    return m;
+}
+
+Action Tap(uint16_t vk) { return Action{KeyAction{vk, PressMode::Press, 0, 0, true}}; }
+
+InputEvent KeyEv(uint16_t vk, bool down) { return InputEvent{InputDevice::Keyboard, vk, down}; }
+
+} // namespace
+
+CADENCE_TEST(MacroEngineTriggers) {
+    SharedLog log;
+    std::atomic<int> notifications{0};
+    MacroEngine engine([&log] { return std::make_unique<SharedSink>(log); },
+                       [] { return std::make_unique<RealClock>(); },
+                       [&notifications] { ++notifications; });
+    engine.SetMacros({
+        EngineMacro("toggle", KeyTrigger{'H', kModCtrl, TriggerMode::Toggle, false}, {Tap('A'), Wait(2)}),
+        EngineMacro("press", KeyTrigger{'H', 0, TriggerMode::OnPress, false}, {Tap('B')}),
+        EngineMacro("hold", MouseTrigger{MouseInput::X1, 0, TriggerMode::Hold, false}, {Tap('C'), Wait(2)}),
+        EngineMacro("release", KeyTrigger{'R', 0, TriggerMode::OnRelease, false}, {Tap('D')}),
+        EngineMacro("off", KeyTrigger{'E', 0, TriggerMode::OnPress, false}, {Tap('E')}, false),
+        EngineMacro("color", ColorTrigger{}, {Tap('F')}),
+    });
+
+    engine.OnInput(KeyEv('H', true));
+    CADENCE_CHECK(engine.Enabled() == false && log.Count("key 66 down") == 0, "Nothing runs while macros are switched off");
+    engine.OnInput(KeyEv('H', false));
+    engine.SetEnabled(true);
+
+    engine.OnInput(KeyEv('H', true));
+    engine.OnInput(KeyEv('H', false));
+    CADENCE_CHECK(WaitFor([&] { return log.Count("key 66 up") == 1 && !engine.IsRunning("press"); }), "Plain H runs the On-press macro once");
+    CADENCE_CHECK(!engine.IsRunning("toggle"), "Ctrl+H macro not started by plain H");
+
+    engine.OnInput(KeyEv(0x11, true));
+    engine.OnInput(KeyEv('H', true));
+    CADENCE_CHECK(WaitFor([&] { return log.Count("key 65 down") >= 3; }), "Ctrl+H starts the toggle macro and it loops");
+    CADENCE_CHECK(log.Count("key 66 down") == 1, "With Ctrl held only the Ctrl+H macro fires");
+    engine.OnInput(KeyEv('H', false));
+    engine.OnInput(KeyEv(0x11, false));
+    CADENCE_CHECK(engine.IsRunning("toggle") && engine.RunningCount() == 1, "Toggle keeps running after the keys are released");
+    engine.OnInput(KeyEv(0x11, true));
+    engine.OnInput(KeyEv('H', true));
+    engine.OnInput(KeyEv('H', false));
+    engine.OnInput(KeyEv(0x11, false));
+    CADENCE_CHECK(WaitFor([&] { return !engine.IsRunning("toggle"); }), "Second Ctrl+H stops the toggle macro");
+    CADENCE_CHECK(log.Count("key 65 down") == log.Count("key 65 up"), "Every pressed key was released");
+
+    engine.OnInput(InputEvent{InputDevice::Mouse, kMouseX1, true});
+    CADENCE_CHECK(WaitFor([&] { return log.Count("key 67 down") >= 2; }), "Holding X1 runs the Hold macro");
+    engine.OnInput(InputEvent{InputDevice::Mouse, kMouseX1, false});
+    CADENCE_CHECK(WaitFor([&] { return !engine.IsRunning("hold"); }), "Releasing X1 stops it");
+
+    engine.OnInput(KeyEv('R', true));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CADENCE_CHECK(log.Count("key 68 down") == 0, "On-release macro waits for the release");
+    engine.OnInput(KeyEv('R', false));
+    CADENCE_CHECK(WaitFor([&] { return log.Count("key 68 up") == 1; }), "On-release macro runs once on release");
+
+    engine.OnInput(KeyEv('E', true));
+    engine.OnInput(KeyEv('E', false));
+    CADENCE_CHECK(log.Count("key 69 down") == 0, "Switched-off macro ignores its trigger");
+    CADENCE_CHECK(!HasUsableTrigger(EngineMacro("x", ColorTrigger{}, {})) && !HasUsableTrigger(EngineMacro("y", NoTrigger{}, {})),
+                  "Color and missing triggers do not start macros yet");
+
+    engine.SetInputSuspended(true);
+    engine.OnInput(KeyEv('H', true));
+    engine.OnInput(KeyEv('H', false));
+    engine.OnInput(KeyEv('R', true));
+    engine.OnInput(KeyEv('R', false));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CADENCE_CHECK(log.Count("key 66 down") == 1 && log.Count("key 68 down") == 1, "Suspended input starts nothing");
+    engine.SetInputSuspended(false);
+    engine.OnInput(KeyEv('R', true));
+    engine.SetInputSuspended(true);
+    engine.OnInput(KeyEv('R', false));
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    CADENCE_CHECK(log.Count("key 68 down") == 1, "Release over Cadence does not fire an armed On-release macro");
+    engine.SetInputSuspended(false);
+    engine.OnInput(KeyEv(0x11, true));
+    engine.OnInput(KeyEv('H', true));
+    engine.OnInput(KeyEv('H', false));
+    engine.OnInput(KeyEv(0x11, false));
+    CADENCE_CHECK(WaitFor([&] { return engine.IsRunning("toggle"); }), "Toggle started in the game");
+    engine.SetInputSuspended(true);
+    engine.OnInput(KeyEv(0x11, true));
+    engine.OnInput(KeyEv('H', true));
+    engine.OnInput(KeyEv('H', false));
+    engine.OnInput(KeyEv(0x11, false));
+    CADENCE_CHECK(WaitFor([&] { return !engine.IsRunning("toggle"); }), "Its key still stops it while Cadence has focus");
+    engine.SetInputSuspended(false);
+
+    // Stopping everything, and edits stopping exactly the edited macro
+    engine.OnInput(KeyEv(0x11, true));
+    engine.OnInput(KeyEv('H', true));
+    engine.OnInput(KeyEv('H', false));
+    engine.OnInput(KeyEv(0x11, false));
+    CADENCE_CHECK(WaitFor([&] { return engine.IsRunning("toggle"); }), "Toggle running again");
+    engine.StopAll();
+    CADENCE_CHECK(WaitFor([&] { return engine.RunningCount() == 0; }), "StopAll stops every macro");
+
+    engine.Start("toggle", 0);
+    CADENCE_CHECK(WaitFor([&] { return engine.IsRunning("toggle"); }), "Manual start");
+    engine.SetMacros({EngineMacro("toggle", KeyTrigger{'H', kModCtrl, TriggerMode::Toggle, false}, {Tap('Z'), Wait(2)})});
+    CADENCE_CHECK(!engine.IsRunning("toggle"), "Editing a running macro stops it before the change applies");
+    CADENCE_CHECK(notifications.load() > 0, "Listener told about running changes");
+
+    engine.Start("toggle", 1);
+    CADENCE_CHECK(WaitFor([&] { return log.Count("key 90 up") == 1 && !engine.IsRunning("toggle"); }), "Manual single run");
+    engine.SetEnabled(false);
+}
+
+CADENCE_TEST(MacroEngineRetriggerAndShutdown) {
+    SharedLog log;
+    {
+        MacroEngine engine([&log] { return std::make_unique<SharedSink>(log); },
+                           [] { return std::make_unique<RealClock>(); });
+        Macro slow = EngineMacro("slow", KeyTrigger{'S', 0, TriggerMode::OnPress, false}, {Tap('S'), Wait(200)});
+        Macro restart = EngineMacro("restart", KeyTrigger{'T', 0, TriggerMode::OnPress, false}, {Tap('T'), Wait(200)});
+        restart.options.retrigger = RetriggerPolicy::Restart;
+        Macro wheel = EngineMacro("wheel", MouseTrigger{MouseInput::WheelDown, 0, TriggerMode::Hold, false}, {Tap('W')});
+        engine.SetMacros({slow, restart, wheel});
+        engine.SetEnabled(true);
+
+        engine.OnInput(KeyEv('S', true));
+        engine.OnInput(KeyEv('S', false));
+        CADENCE_CHECK(WaitFor([&] { return log.Count("key 83 down") == 1; }), "First press runs");
+        engine.OnInput(KeyEv('S', true));
+        engine.OnInput(KeyEv('S', false));
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        CADENCE_CHECK(log.Count("key 83 down") == 1, "Ignore: a press while running does nothing");
+
+        engine.OnInput(KeyEv('T', true));
+        engine.OnInput(KeyEv('T', false));
+        CADENCE_CHECK(WaitFor([&] { return log.Count("key 84 down") == 1; }), "Restart macro runs");
+        engine.OnInput(KeyEv('T', true));
+        engine.OnInput(KeyEv('T', false));
+        CADENCE_CHECK(WaitFor([&] { return log.Count("key 84 down") == 2; }), "Restart: a press while running starts it over");
+
+        engine.OnInput(InputEvent{InputDevice::Mouse, kWheelDown, true});
+        engine.OnInput(InputEvent{InputDevice::Mouse, kWheelDown, false});
+        CADENCE_CHECK(WaitFor([&] { return log.Count("key 87 up") == 1; }), "A wheel notch runs a Hold macro once");
+
+        engine.Start("slow", 0);
+        // Destroying the engine while a macro waits must stop and join it promptly
+    }
+    CADENCE_CHECK(log.Count("release-all") >= 4, "Every finished or stopped run released its input");
 }

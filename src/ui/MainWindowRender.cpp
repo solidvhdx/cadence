@@ -17,26 +17,26 @@ void MainWindow::Render(HDC paintDc) {
     const float w = m_widthDip;
     const float h = m_heightDip;
 
-    m_renderer.Clear(ThemeTokens::kBgCanvas);
-
-    RenderTitlebar(w);
-
-    float y = ThemeTokens::kTitlebarHeight;
-    RenderModeAndTabs(w, y);
-
-    if (m_tab == ViewTab::Controls) {
-        RenderControlsTab(w, y);
-    } else if (m_tab == ViewTab::Telemetry) {
-        RenderTelemetryTab(w, y);
+    if (m_flipping) {
+        // Turn the window over: the face narrows to an edge and opens out again as the other side,
+        // darkening towards the edge like a card seen side-on
+        const float e     = EaseInOutCubic(m_flipT);
+        const float scale = std::max(0.015f, std::abs(std::cos(e * 3.14159265f)));
+        m_renderer.Clear(ThemeTokens::kFlipBackdrop);
+        m_renderer.SetTransform(D2D1::Matrix3x2F::Scale(scale, 1.0f, D2D1::Point2F(w * 0.5f, h * 0.5f)));
+        m_renderer.FillRect({0.0f, 0.0f, w, h}, ThemeTokens::kBgCanvas);
+        RenderFace(w, h);
+        m_renderer.FillRect({0.0f, 0.0f, w, h}, HexColor(0x000000, (1.0f - scale) * 0.6f));
+        m_renderer.SetTransform(D2D1::Matrix3x2F::Identity());
+        m_hits.clear(); // nothing is clickable while the window turns
     } else {
-        RenderSettingsTab(w, y);
+        m_renderer.Clear(ThemeTokens::kBgCanvas);
+        RenderFace(w, h);
+        if (m_profileOpen && !m_macroSide) {
+            RenderProfilePopover();
+        }
     }
 
-    RenderFooter(w, h);
-
-    if (m_profileOpen) {
-        RenderProfilePopover();
-    }
     if (m_updateModalOpen && m_availableUpdate) {
         RenderUpdateModal(w, h);
     }
@@ -45,6 +45,32 @@ void MainWindow::Render(HDC paintDc) {
     }
 
     m_renderer.EndFrame(paintDc);
+}
+
+void MainWindow::RenderFace(float w, float h) {
+    RenderTitlebar(w);
+    float y = ThemeTokens::kTitlebarHeight;
+
+    if (m_macroSide) {
+        RenderMacroHeader(w, y);
+        if (m_macroTab == MacroTab::List) {
+            RenderMacroList(w, y);
+        } else {
+            RenderMacroSettings(w, y);
+        }
+        RenderMacroFooter(w, h);
+        return;
+    }
+
+    RenderModeAndTabs(w, y);
+    if (m_tab == ViewTab::Controls) {
+        RenderControlsTab(w, y);
+    } else if (m_tab == ViewTab::Telemetry) {
+        RenderTelemetryTab(w, y);
+    } else {
+        RenderSettingsTab(w, y);
+    }
+    RenderFooter(w, h);
 }
 
 void MainWindow::RenderTitlebar(float w) {
@@ -57,26 +83,46 @@ void MainWindow::RenderTitlebar(float w) {
     m_renderer.DrawText(L"Cadence", {36.0f, 0.0f, slashX, h}, TextStyle::Title, ThemeTokens::kTextPrimary);
     m_renderer.DrawText(L"/", {slashX, 0.0f, slashX + 10.0f, h}, TextStyle::Body, ThemeTokens::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
 
-    // Dynamically sized profile dropdown pill (leaves maximum titlebar drag room!)
-    const float profLeft = slashX + 12.0f;
-    const std::wstring profName = Utf8ToWide(m_profiles->ActiveProfileName());
-    const float nameW = std::clamp(m_renderer.MeasureTextWidth(profName, TextStyle::Body), 36.0f, 120.0f);
-    const D2D1_RECT_F profRc{profLeft, 9.0f, profLeft + nameW + 28.0f, 31.0f};
-    m_profileBtnLeft  = profRc.left;
-    m_profileBtnRight = profRc.right;
-
-    if (IsHovered("profile_btn") || m_profileOpen) {
-        m_renderer.FillRoundedRect(profRc, 5.0f, HexColor(0xFFFFFF, 0.06f));
+    // Switch between the autoclicker and the macros (left of the pin)
+    const D2D1_RECT_F flipRc{w - 124.0f, 7.0f, w - 98.0f, 33.0f};
+    if (m_macroSide) {
+        m_renderer.FillRoundedRect(flipRc, 5.0f, HexColor(0x3F6FE8, IsHovered("flip") ? 0.26f : 0.16f));
+    } else if (IsHovered("flip")) {
+        m_renderer.FillRoundedRect(flipRc, 5.0f, HexColor(0xFFFFFF, 0.06f));
     }
-    m_renderer.DrawText(profName, {profRc.left + 6.0f, profRc.top, profRc.right - 20.0f, profRc.bottom},
-                        TextStyle::Body,
-                        (IsHovered("profile_btn") || m_profileOpen) ? ThemeTokens::kTextPrimary : ThemeTokens::kTextSecondary);
-    m_renderer.DrawChevron(profRc.right - 11.0f, 20.5f, 7.0f, m_profileOpen, ThemeTokens::kTextSecondary);
-    RegisterHit(profRc, "profile_btn", [this]() {
-        m_profileOpen = !m_profileOpen;
-        if (!m_profileOpen) m_namingProfile = false;
-        RequestRender();
-    });
+    m_renderer.DrawSwapIcon((flipRc.left + flipRc.right) * 0.5f, (flipRc.top + flipRc.bottom) * 0.5f, 15.0f, m_swapIconAngle,
+                            m_macroSide ? ThemeTokens::kAccentMacroText
+                                        : (IsHovered("flip") ? ThemeTokens::kTextPrimary : ThemeTokens::kTextSecondary));
+    RegisterHit(flipRc, "flip", [this]() { FlipSide(); });
+
+    if (m_macroSide) {
+        const float labelLeft = slashX + 18.0f;
+        const float labelW    = std::ceil(m_renderer.MeasureTextWidth(L"Macros", TextStyle::Body)) + 2.0f;
+        m_renderer.DrawText(L"Macros", {labelLeft, 0.0f, labelLeft + labelW, h}, TextStyle::Body, ThemeTokens::kTextSecondary);
+        m_profileBtnLeft  = labelLeft;
+        m_profileBtnRight = labelLeft + labelW;
+    } else {
+        // Dynamically sized profile dropdown pill (leaves maximum titlebar drag room!)
+        const float profLeft = slashX + 12.0f;
+        const std::wstring profName = Utf8ToWide(m_profiles->ActiveProfileName());
+        const float nameW = std::clamp(m_renderer.MeasureTextWidth(profName, TextStyle::Body), 36.0f, 120.0f);
+        const D2D1_RECT_F profRc{profLeft, 9.0f, profLeft + nameW + 28.0f, 31.0f};
+        m_profileBtnLeft  = profRc.left;
+        m_profileBtnRight = profRc.right;
+
+        if (IsHovered("profile_btn") || m_profileOpen) {
+            m_renderer.FillRoundedRect(profRc, 5.0f, HexColor(0xFFFFFF, 0.06f));
+        }
+        m_renderer.DrawText(profName, {profRc.left + 6.0f, profRc.top, profRc.right - 20.0f, profRc.bottom},
+                            TextStyle::Body,
+                            (IsHovered("profile_btn") || m_profileOpen) ? ThemeTokens::kTextPrimary : ThemeTokens::kTextSecondary);
+        m_renderer.DrawChevron(profRc.right - 11.0f, 20.5f, 7.0f, m_profileOpen, ThemeTokens::kTextSecondary);
+        RegisterHit(profRc, "profile_btn", [this]() {
+            m_profileOpen = !m_profileOpen;
+            if (!m_profileOpen) m_namingProfile = false;
+            RequestRender();
+        });
+    }
 
     // Right controls: Pin | Min | Close
     const D2D1_RECT_F pinRc{w - 92.0f, 7.0f, w - 66.0f, 33.0f};
@@ -390,10 +436,7 @@ void MainWindow::RenderFooter(float w, float h) {
                         killRc, TextStyle::MonoSmall,
                         IsHovered("kill_btn") ? ThemeTokens::kDangerHover : ThemeTokens::kTextMuted,
                         DWRITE_TEXT_ALIGNMENT_TRAILING);
-    RegisterHit(killRc, "kill_btn", [this]() {
-        m_engine.PanicStop();
-        ShowToast(L"Halted — all inputs released", true);
-    });
+    RegisterHit(killRc, "kill_btn", [this]() { PanicStopAll(); });
 }
 
 void MainWindow::RenderToast(float w, float h) {

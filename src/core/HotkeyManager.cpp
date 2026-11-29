@@ -1,4 +1,5 @@
 #include "core/HotkeyManager.hpp"
+#include "core/MacroEngine.hpp"
 
 #include <vector>
 
@@ -198,6 +199,20 @@ void HotkeyManager::ProcessRawInput(LPARAM lParam) {
             }
             return;
         }
+        if (!m_capturing && m_callbacks.onRawInput) {
+            // Left / right buttons and the wheel are never hotkeys, only possible macro triggers
+            if (flags & RI_MOUSE_LEFT_BUTTON_DOWN)  m_callbacks.onRawInput(true, VK_LBUTTON, true);
+            if (flags & RI_MOUSE_LEFT_BUTTON_UP)    m_callbacks.onRawInput(true, VK_LBUTTON, false);
+            if (flags & RI_MOUSE_RIGHT_BUTTON_DOWN) m_callbacks.onRawInput(true, VK_RBUTTON, true);
+            if (flags & RI_MOUSE_RIGHT_BUTTON_UP)   m_callbacks.onRawInput(true, VK_RBUTTON, false);
+            if (flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) {
+                const auto delta = static_cast<SHORT>(raw->data.mouse.usButtonData);
+                const uint16_t code = (flags & RI_MOUSE_WHEEL) ? (delta > 0 ? macro::kWheelUp : macro::kWheelDown)
+                                                                : (delta > 0 ? macro::kWheelRight : macro::kWheelLeft);
+                m_callbacks.onRawInput(true, code, true);
+                m_callbacks.onRawInput(true, code, false);
+            }
+        }
         if (flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) HandleMouseTransition(VK_MBUTTON, true);
         if (flags & RI_MOUSE_MIDDLE_BUTTON_UP)   HandleMouseTransition(VK_MBUTTON, false);
         if (flags & RI_MOUSE_BUTTON_4_DOWN)      HandleMouseTransition(VK_XBUTTON1, true);
@@ -232,10 +247,12 @@ void HotkeyManager::HandleKeyTransition(uint16_t vk, bool isDown) {
             return;
         }
 
+        if (m_callbacks.onRawInput) m_callbacks.onRawInput(false, vk, true);
         DispatchBinding(HotkeyBinding{HotkeySource::Keyboard, vk}, true);
     } else {
         m_keyDownState[vk] = false;
         if (!m_capturing) {
+            if (m_callbacks.onRawInput) m_callbacks.onRawInput(false, vk, false);
             DispatchBinding(HotkeyBinding{HotkeySource::Keyboard, vk}, false);
         }
     }
@@ -256,6 +273,7 @@ void HotkeyManager::HandleMouseTransition(uint16_t mouseVk, bool isDown) {
     }
 
     if (!m_capturing) {
+        if (m_callbacks.onRawInput) m_callbacks.onRawInput(true, mouseVk, isDown);
         DispatchBinding(HotkeyBinding{HotkeySource::Mouse, mouseVk}, isDown);
     }
 }

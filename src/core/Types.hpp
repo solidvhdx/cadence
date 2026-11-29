@@ -128,6 +128,9 @@ struct GlobalSettings {
     bool          alwaysOnTop          = false;
     bool          checkForUpdates      = true;  // Check GitHub Releases for new versions on startup
     HotkeyBinding panicHotkey          = {HotkeySource::Keyboard, VK_F12};
+    bool          macrosOnStart        = false; // Turn macros on when Cadence starts
+    HotkeyBinding macroToggleHotkey    = {HotkeySource::Keyboard, VK_HOME}; // Turns all macros on / off
+    bool          showMacros           = false; // Window was last flipped to the macro side
 };
 
 struct Profile {

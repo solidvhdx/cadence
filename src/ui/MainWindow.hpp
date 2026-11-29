@@ -3,6 +3,8 @@
 #include "core/ConfigManager.hpp"
 #include "core/EngineController.hpp"
 #include "core/HotkeyManager.hpp"
+#include "core/Macro.hpp"
+#include "core/MacroEngine.hpp"
 #include "core/ProfileManager.hpp"
 #include "core/Types.hpp"
 #include "core/UpdateChecker.hpp"
@@ -12,6 +14,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -27,6 +30,11 @@ enum class ViewTab : uint8_t {
     Controls = 0,
     Telemetry = 1,
     Settings = 2
+};
+
+enum class MacroTab : uint8_t {
+    List     = 0,
+    Settings = 1
 };
 
 class MainWindow {
@@ -54,7 +62,8 @@ private:
         ModeHotkey,
         KpsTargetKey,
         KpsSeqAppend,
-        PanicHotkey
+        PanicHotkey,
+        MacroToggleHotkey
     };
 
     enum class PickKind : uint8_t {
@@ -77,6 +86,7 @@ private:
     static constexpr UINT WM_APP_TRAY_ICON        = WM_APP + 2;
     static constexpr UINT WM_APP_UPDATE_AVAILABLE = WM_APP + 3;
     static constexpr UINT WM_APP_UPDATE_DONE      = WM_APP + 4;
+    static constexpr UINT WM_APP_MACRO_STATE      = WM_APP + 5;
     static constexpr UINT_PTR kTimerAnim       = 1;
     static constexpr UINT_PTR kTimerTelemetry  = 2;
 
@@ -101,6 +111,7 @@ private:
     // State & Persistence
     void EnsureUniqueHotkeys();
     void ShowToast(std::wstring text, bool isDanger = true);
+    void PanicStopAll(); // Emergency Kill: stops the clicker, stops every macro and switches the macros off
     void SyncEngineAndHotkeys();
     void SaveConfigNow();
     void ApplyConfigChange(bool resizeWindow = false); // Sync engine + hotkeys, save and redraw after a settings edit
@@ -122,6 +133,30 @@ private:
     void RenderProfilePopover();
     void RenderUpdateModal(float w, float h);
     void RenderToast(float w, float h);
+    void RenderFace(float w, float h);
+
+    // Macro side (MainWindowMacros.cpp): the window flips between the autoclicker and the macros
+    void  FlipSide();
+    void  RenderMacroHeader(float w, float& y);
+    void  RenderMacroList(float w, float& y);
+    void  RenderMacroSettings(float w, float& y);
+    void  RenderMacroFooter(float w, float h);
+    float ComputeMacroHeightDip() const noexcept;
+    void  LoadMacros();
+    void  SaveMacros();
+    void  ApplyMacroChange();
+    void  SetMacrosEnabled(bool enabled);
+    void  UpdatePanicFallback();
+    void  OnMacroRawInput(bool isMouse, uint16_t code, bool isDown);
+    void  OnMacroStateChanged();
+    void  ImportMacroDialog();
+    void  ImportMacroFiles(const std::vector<std::filesystem::path>& files);
+    void  ExportMacrosDialog(std::optional<size_t> index);
+    void  ShowMacroMenu(size_t index);
+    void  RunMacroOnceWhenAway(const std::string& id);
+    void  HandleRButtonUp(float dipX, float dipY);
+    [[nodiscard]] std::vector<size_t> VisibleMacroIndices() const;
+    [[nodiscard]] static std::filesystem::path MacroFilePath();
 
     // Reusable widgets (MainWindowWidgets.cpp)
     void DrawStepperRow(float w, float& y, const wchar_t* label, const std::wstring& value, std::string_view idPrefix,
@@ -264,6 +299,26 @@ private:
     bool         m_toastDanger = true;
     std::wstring m_toastText;
     bool         m_animActive  = false;
+
+    // Macros
+    macro::MacroProject                 m_macroProject;
+    std::unique_ptr<macro::MacroEngine> m_macroEngine;
+    bool         m_macrosEnabled       = false;
+    bool         m_macroSide           = false;  // which side is showing (switches halfway through a flip)
+    bool         m_flipping            = false;
+    bool         m_flipSwapped         = false;
+    bool         m_flipToMacros        = false;
+    float        m_flipT               = 0.0f;   // 0..1 through the flip
+    float        m_swapIconAngle       = 0.0f;   // the arrows turn half a circle per flip
+    float        m_swapIconStartAngle  = 0.0f;
+    MacroTab     m_macroTab            = MacroTab::List;
+    std::wstring m_macroSearch;
+    bool         m_searchFocused       = false;
+    int          m_macroScroll         = 0;
+    std::string  m_pendingRunId;                 // "Run once" waits until Cadence loses focus
+    uint64_t     m_pendingRunSinceMs   = 0;
+    bool         m_macroSaveErrorShown = false;
+    bool         m_inputBlockedShown   = false;
 };
 
 } // namespace cadence::ui

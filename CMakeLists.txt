@@ -157,6 +157,8 @@ add_library(cadence_core STATIC
     src/core/MacroRunner.cpp
     src/core/MacroWin32.hpp
     src/core/MacroWin32.cpp
+    src/core/MacroEngine.hpp
+    src/core/MacroEngine.cpp
 )
 target_include_directories(cadence_core PUBLIC src)
 target_link_libraries(cadence_core PUBLIC
@@ -188,6 +190,7 @@ add_executable(Cadence WIN32
     src/ui/MainWindowProfiles.cpp
     src/ui/MainWindowUpdate.cpp
     src/ui/MainWindowInput.cpp
+    src/ui/MainWindowMacros.cpp
     resources/app.manifest
     resources/app.rc
 )
@@ -263,6 +266,8 @@ set(CADENCE_TEST_CASES
     MacroRunnerGroupsAndLoops
     MacroRunnerTimingAndLimit
     MacroRunnerGlide
+    MacroEngineTriggers
+    MacroEngineRetriggerAndShutdown
 )
 foreach(test_case IN LISTS CADENCE_TEST_CASES)
     add_test(NAME ${test_case} COMMAND test_core ${test_case})
