@@ -66,7 +66,7 @@ jobs:
         run: ctest --test-dir build-asan -C RelWithDebInfo --output-on-failure
 
   fuzz:
-    name: Fuzz JSON & config parsers
+    name: Fuzz JSON, config & macro parsers
     runs-on: windows-latest
 
     steps:
@@ -79,16 +79,20 @@ jobs:
         run: cmake -B build-fuzz -A x64 -DCADENCE_BUILD_FUZZERS=ON
 
       - name: Build fuzzers
-        run: cmake --build build-fuzz --config RelWithDebInfo --target fuzz_json fuzz_config --parallel
+        run: cmake --build build-fuzz --config RelWithDebInfo --target fuzz_json fuzz_config fuzz_macro --parallel
 
       - name: Fuzz each target for 60 seconds
         shell: pwsh
         run: |
-          foreach ($fuzzer in 'fuzz_json', 'fuzz_config') {
+          foreach ($fuzzer in 'fuzz_json', 'fuzz_config', 'fuzz_macro') {
             $corpus = "fuzz-corpus/$fuzzer"
             New-Item -ItemType Directory -Force -Path $corpus | Out-Null
             '{"tag_name":"v1.0.0","body":"## Notes\n- item","assets":[]}' | Set-Content -Path "$corpus/seed-release.json" -NoNewline -Encoding utf8NoBOM
             '{"version":1,"cps":{"rateCps":14.5},"kps":{"sequenceVks":[49,50]},"profiles":[{"id":"a","name":"b","mode":1}]}' | Set-Content -Path "$corpus/seed-config.json" -NoNewline -Encoding utf8NoBOM
+            '{"format":"cadence-macros","version":1,"macros":[{"id":"a","name":"n","trigger":{"type":"key","key":72,"mods":["ctrl"],"mode":"toggle"},"actions":[{"type":"mouse","button":"left","move":"absolute","x":1,"y":2},{"type":"wait","min":5,"max":9},{"type":"group","repeat":2,"actions":[{"type":"key","key":65}]}]}]}' | Set-Content -Path "$corpus/seed-cadmacro.json" -NoNewline -Encoding utf8NoBOM
+            '{"FileType":"TGMacro Project","Macros":[{"Name":"m","Trigger":{"TriggerType":1,"KeyboardKey":72,"MasterKey":17,"KeyPressMethod":2},"Actions":[{"ActionType":1,"MouseKeyCode":1,"PixelPosition":{"x":1,"y":2}},{"ActionType":3,"WaitFor":50}]}]}' | Set-Content -Path "$corpus/seed-tgm2.json" -NoNewline -Encoding utf8NoBOM
+            '{"FileType":"TGM Gaming Macro Project (TGMacro)","Version":"3.051","Macros":[{"MacroSettings":{"Enable":true,"InputLimit":120},"TriggerType":1,"TriggerMethod":2,"MacroName":"m","TriggerKey":72,"TriggerKeyModifiers":[17],"Actions":[{"ActionType":1,"Key":1,"ScrollAmount":60,"Pos":"1;2"},{"ActionType":3,"WaitFor":50,"WaitFor2":128}]}]}' | Set-Content -Path "$corpus/seed-tgm3.json" -NoNewline -Encoding utf8NoBOM
+            "LeftDown 1`nMoveR 0 4`nDelay 10 ms`nLeftUp 1`n" | Set-Content -Path "$corpus/seed-script.amc" -NoNewline -Encoding utf8NoBOM
             & "build-fuzz/RelWithDebInfo/$fuzzer.exe" $corpus -max_total_time=60 -max_len=8192
             if ($LASTEXITCODE -ne 0) { throw "$fuzzer found a crash (exit code $LASTEXITCODE)" }
           }

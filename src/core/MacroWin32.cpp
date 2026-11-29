@@ -1,0 +1,165 @@
+#include "core/MacroWin32.hpp"
+#include "core/MouseInputEngine.hpp"
+
+namespace cadence::macro {
+
+namespace {
+
+INPUT MakeMouseInput(DWORD flags, DWORD data = 0) noexcept {
+    INPUT in{};
+    in.type           = INPUT_MOUSE;
+    in.mi.dwFlags     = flags;
+    in.mi.mouseData   = data;
+    in.mi.dwExtraInfo = kCadenceInjectedTag;
+    return in;
+}
+
+struct ButtonFlags {
+    DWORD down;
+    DWORD up;
+    DWORD data;
+};
+
+ButtonFlags FlagsFor(MouseButtonId button) noexcept {
+    switch (button) {
+        case MouseButtonId::Right:  return {MOUSEEVENTF_RIGHTDOWN,  MOUSEEVENTF_RIGHTUP,  0};
+        case MouseButtonId::Middle: return {MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, 0};
+        case MouseButtonId::X1:     return {MOUSEEVENTF_XDOWN,      MOUSEEVENTF_XUP,      XBUTTON1};
+        case MouseButtonId::X2:     return {MOUSEEVENTF_XDOWN,      MOUSEEVENTF_XUP,      XBUTTON2};
+        default:                    return {MOUSEEVENTF_LEFTDOWN,   MOUSEEVENTF_LEFTUP,   0};
+    }
+}
+
+int64_t QpcToMicros(int64_t qpc, int64_t freq) noexcept {
+    // Split so the multiplication cannot overflow, however long the PC has been running
+    return (qpc / freq) * 1'000'000 + ((qpc % freq) * 1'000'000) / freq;
+}
+
+int64_t MicrosToQpc(int64_t micros, int64_t freq) noexcept {
+    return (micros / 1'000'000) * freq + ((micros % 1'000'000) * freq) / 1'000'000;
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Win32InputSink
+// ---------------------------------------------------------------------------
+Win32InputSink::~Win32InputSink() {
+    ReleaseAll();
+}
+
+bool Win32InputSink::MoveAbsolute(int32_t x, int32_t y) {
+    INPUT in = MakeMouseInput(0);
+    MouseInputEngine::ApplyAbsoluteVirtualCoords(in.mi, x, y);
+    return SendInput(1, &in, sizeof(INPUT)) == 1;
+}
+
+bool Win32InputSink::MoveRelative(int32_t dx, int32_t dy) {
+    INPUT in = MakeMouseInput(MOUSEEVENTF_MOVE);
+    in.mi.dx = dx;
+    in.mi.dy = dy;
+    return SendInput(1, &in, sizeof(INPUT)) == 1;
+}
+
+bool Win32InputSink::Button(MouseButtonId button, bool down) {
+    const ButtonFlags f = FlagsFor(button);
+    INPUT in = MakeMouseInput(down ? f.down : f.up, f.data);
+    const auto bit = static_cast<uint8_t>(1u << static_cast<unsigned>(button));
+    const bool sent = SendInput(1, &in, sizeof(INPUT)) == 1;
+    if (down && sent) {
+        m_heldButtons.fetch_or(bit, std::memory_order_acq_rel);
+    } else if (!down) {
+        m_heldButtons.fetch_and(static_cast<uint8_t>(~bit), std::memory_order_acq_rel);
+    }
+    return sent;
+}
+
+bool Win32InputSink::Wheel(int32_t delta, bool horizontal) {
+    // mouseData carries the signed delta in its low 32 bits
+    INPUT in = MakeMouseInput(horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, static_cast<DWORD>(delta));
+    return SendInput(1, &in, sizeof(INPUT)) == 1;
+}
+
+bool Win32InputSink::Key(uint16_t vk, bool down, bool scanCode) {
+    const KeyDispatchMethod method = scanCode ? KeyDispatchMethod::ScanCode : KeyDispatchMethod::VirtualKey;
+    return down ? m_keys.SendKeyDown(vk, method) : m_keys.SendKeyUp(vk, method);
+}
+
+bool Win32InputSink::Char(char32_t ch) {
+    // KEYEVENTF_UNICODE types the character itself, whatever the keyboard layout; beyond U+FFFF as a surrogate pair
+    WORD units[2]{};
+    UINT count = 0;
+    if (ch >= 0x10000 && ch <= 0x10FFFF) {
+        const char32_t v = ch - 0x10000;
+        units[0] = static_cast<WORD>(0xD800 + (v >> 10));
+        units[1] = static_cast<WORD>(0xDC00 + (v & 0x3FF));
+        count    = 2;
+    } else if (ch < 0xD800 || (ch > 0xDFFF && ch < 0x10000)) {
+        units[0] = static_cast<WORD>(ch);
+        count    = 1;
+    } else {
+        return false;
+    }
+
+    INPUT inputs[4]{};
+    for (UINT i = 0; i < count; ++i) {
+        for (UINT half = 0; half < 2; ++half) {
+            INPUT& in = inputs[half * count + i];
+            in.type           = INPUT_KEYBOARD;
+            in.ki.wScan       = units[i];
+            in.ki.dwFlags     = KEYEVENTF_UNICODE | (half == 1 ? KEYEVENTF_KEYUP : 0);
+            in.ki.dwExtraInfo = kCadenceInjectedTag;
+        }
+    }
+    const UINT total = count * 2;
+    return SendInput(total, inputs, sizeof(INPUT)) == total;
+}
+
+std::optional<ScreenPoint> Win32InputSink::CursorPos() {
+    POINT p{};
+    if (!GetCursorPos(&p)) return std::nullopt;
+    return ScreenPoint{p.x, p.y};
+}
+
+void Win32InputSink::ReleaseAll() {
+    m_keys.ReleaseAll();
+    const uint8_t held = m_heldButtons.exchange(0, std::memory_order_acq_rel);
+    for (unsigned b = 0; b < 5; ++b) {
+        if ((held & (1u << b)) == 0) continue;
+        const ButtonFlags f = FlagsFor(static_cast<MouseButtonId>(b));
+        INPUT in = MakeMouseInput(f.up, f.data);
+        SendInput(1, &in, sizeof(INPUT));
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Win32MacroClock
+// ---------------------------------------------------------------------------
+Win32MacroClock::Win32MacroClock() {
+    m_cancel = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+}
+
+Win32MacroClock::~Win32MacroClock() {
+    if (m_cancel) CloseHandle(m_cancel);
+}
+
+int64_t Win32MacroClock::NowMicros() {
+    return QpcToMicros(m_timing.NowQpc(), m_timing.QpcFrequency());
+}
+
+bool Win32MacroClock::SleepUntil(int64_t deadlineMicros, std::stop_token stop) {
+    if (stop.stop_requested()) return false;
+    if (deadlineMicros <= NowMicros()) return true;
+
+    m_abort.store(false, std::memory_order_release);
+    if (m_cancel) ResetEvent(m_cancel);
+    // Registered after the reset: a stop that came in between runs the callback right here
+    const std::stop_callback onStop(stop, [this] {
+        m_abort.store(true, std::memory_order_release);
+        if (m_cancel) SetEvent(m_cancel);
+    });
+    const int64_t target = MicrosToQpc(deadlineMicros, m_timing.QpcFrequency());
+    return m_timing.WaitUntil(target, m_cancel, m_abort, true);
+}
+
+} // namespace cadence::macro

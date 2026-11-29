@@ -39,6 +39,9 @@ struct JsonValue {
     }
 };
 
+// Quotes and escapes a string as a JSON string literal ("..."), the counterpart of JsonParser
+[[nodiscard]] std::string JsonQuote(std::string_view s);
+
 class JsonParser {
 public:
     explicit JsonParser(std::string_view src) noexcept : m_src(src) {}

@@ -11,7 +11,7 @@ endif()
 
 # Developer / CI options (all OFF for release builds)
 option(CADENCE_ENABLE_ASAN    "Build with MSVC AddressSanitizer (tests and CI only)" OFF)
-option(CADENCE_BUILD_FUZZERS  "Build libFuzzer targets fuzz_json / fuzz_config (implies AddressSanitizer)" OFF)
+option(CADENCE_BUILD_FUZZERS  "Build libFuzzer targets fuzz_json / fuzz_config / fuzz_macro (implies AddressSanitizer)" OFF)
 option(CADENCE_ENABLE_ANALYZE "Run MSVC /analyze static analysis (reports warnings, does not fail the build)" OFF)
 
 set(CADENCE_USE_ASAN OFF)
@@ -147,6 +147,16 @@ add_library(cadence_core STATIC
     src/core/UpdateChecker.cpp
     src/core/EngineController.hpp
     src/core/EngineController.cpp
+    src/core/Macro.hpp
+    src/core/Macro.cpp
+    src/core/MacroFormat.hpp
+    src/core/MacroFormat.cpp
+    src/core/MacroImport.hpp
+    src/core/MacroImport.cpp
+    src/core/MacroRunner.hpp
+    src/core/MacroRunner.cpp
+    src/core/MacroWin32.hpp
+    src/core/MacroWin32.cpp
 )
 target_include_directories(cadence_core PUBLIC src)
 target_link_libraries(cadence_core PUBLIC
@@ -220,6 +230,7 @@ target_link_libraries(bench_timing PRIVATE cadence_core)
 add_executable(test_core
     tests/TestHarness.hpp
     tests/test_core.cpp
+    tests/test_macro.cpp
 )
 target_link_libraries(test_core PRIVATE cadence_core)
 
@@ -240,6 +251,18 @@ set(CADENCE_TEST_CASES
     UpdateReleaseJson
     UpdateSha256AndPeChecks
     UpdateErrorReasons
+    MacroFormatRoundTrip
+    MacroFormatRejectsBadInput
+    MacroFileSaveLoad
+    MacroImportTgm2
+    MacroImportTgm3
+    MacroImportTgmEdgeCases
+    MacroImportAmc
+    MacroRunnerSequence
+    MacroRunnerStopReleasesHeld
+    MacroRunnerGroupsAndLoops
+    MacroRunnerTimingAndLimit
+    MacroRunnerGlide
 )
 foreach(test_case IN LISTS CADENCE_TEST_CASES)
     add_test(NAME ${test_case} COMMAND test_core ${test_case})
@@ -263,7 +286,14 @@ if(CADENCE_BUILD_FUZZERS)
         src/core/ConfigManager.cpp
         src/core/UpdateChecker.cpp
     )
-    foreach(fuzzer IN ITEMS fuzz_json fuzz_config)
+    add_executable(fuzz_macro
+        tests/fuzz_macro.cpp
+        src/core/JsonParser.cpp
+        src/core/Macro.cpp
+        src/core/MacroFormat.cpp
+        src/core/MacroImport.cpp
+    )
+    foreach(fuzzer IN ITEMS fuzz_json fuzz_config fuzz_macro)
         target_include_directories(${fuzzer} PRIVATE src)
         target_link_libraries(${fuzzer} PRIVATE cadence_compile_options shell32 ole32 bcrypt winhttp)
         target_compile_options(${fuzzer} PRIVATE /fsanitize=fuzzer)
@@ -276,7 +306,7 @@ endif()
 if(CADENCE_USE_ASAN)
     set(CADENCE_ASAN_TARGETS test_core bench_timing Cadence)
     if(CADENCE_BUILD_FUZZERS)
-        list(APPEND CADENCE_ASAN_TARGETS fuzz_json fuzz_config)
+        list(APPEND CADENCE_ASAN_TARGETS fuzz_json fuzz_config fuzz_macro)
     endif()
     foreach(asan_dll IN ITEMS "${CADENCE_ASAN_DLL}" "${CADENCE_ASAN_DBG_DLL}")
         if(asan_dll)

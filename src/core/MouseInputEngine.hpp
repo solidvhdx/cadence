@@ -25,10 +25,12 @@ public:
     // Immediately releases any buttons currently held by this engine
     void ReleaseAll() noexcept;
 
+    // Turns a virtual-desktop pixel into an absolute move (all monitors), shared with the macro input sink
+    static void  ApplyAbsoluteVirtualCoords(MOUSEINPUT& mi, int32_t screenX, int32_t screenY) noexcept;
+
 private:
     static DWORD ButtonDownFlag(MouseButton button) noexcept;
     static DWORD ButtonUpFlag(MouseButton button) noexcept;
-    static void  ApplyAbsoluteVirtualCoords(MOUSEINPUT& mi, int32_t screenX, int32_t screenY) noexcept;
 
     std::atomic<uint8_t> m_heldMask{0}; // bit 0=Left, bit 1=Right, bit 2=Middle
 };

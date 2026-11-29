@@ -71,9 +71,9 @@ cmake -B build-asan -A x64 -DCADENCE_ENABLE_ASAN=ON
 cmake --build build-asan --config RelWithDebInfo --target test_core
 ctest --test-dir build-asan -C RelWithDebInfo --output-on-failure
 
-# libFuzzer for the JSON / config / release parsers
+# libFuzzer for the JSON / config / release parsers and the macro file readers (.cadmacro, TGM, AMC)
 cmake -B build-fuzz -A x64 -DCADENCE_BUILD_FUZZERS=ON
-cmake --build build-fuzz --config RelWithDebInfo --target fuzz_json fuzz_config
+cmake --build build-fuzz --config RelWithDebInfo --target fuzz_json fuzz_config fuzz_macro
 .\build-fuzz\RelWithDebInfo\fuzz_config.exe -max_total_time=60
 
 # Static analysis (/analyze)
