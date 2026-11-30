@@ -316,8 +316,8 @@ bool MainWindow::Create(HINSTANCE hInstance, bool previewUpdate) {
 
     if (previewUpdate) {
         ReleaseInfo demo{};
-        demo.tagName     = "v1.1.0";
-        demo.version     = {1, 1, 0};
+        demo.tagName     = "v1.2.0";
+        demo.version     = {1, 2, 0};
         demo.releaseUrl  = "https://github.com/solidvhdx/cadence/releases/latest";
         demo.releaseNotes = "## Preview\n- Release notes appear here\n- **Markdown** markers are stripped\n- Long notes are shortened";
         m_availableUpdate   = std::move(demo);
