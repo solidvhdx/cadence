@@ -102,6 +102,7 @@ bool D2DRenderer::CreateTextFormats() {
 }
 
 bool D2DRenderer::CreateRenderTarget() {
+    ReleaseSnapshots(); // bitmaps belong to the render target they were made with
     m_brush.Reset();
     m_rt.Reset();
     if (!m_d2dFactory) return false;
@@ -138,6 +139,7 @@ void D2DRenderer::DestroyBackbuffer() {
         DeleteObject(m_dibBitmap);
         m_dibBitmap = nullptr;
     }
+    m_dibBits = nullptr;
 }
 
 bool D2DRenderer::CreateBackbuffer() {
@@ -162,10 +164,12 @@ bool D2DRenderer::CreateBackbuffer() {
     m_dibBitmap = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
     ReleaseDC(m_hwnd, screenDc);
 
-    if (!m_dibBitmap) {
+    if (!m_dibBitmap || !bits) {
         DestroyBackbuffer();
         return false;
     }
+    m_dibBits = bits;
+    ReleaseSnapshots(); // a snapshot of the old size would no longer fit
     m_oldBitmap = static_cast<HBITMAP>(SelectObject(m_memDc, m_dibBitmap));
     return true;
 }
@@ -200,7 +204,7 @@ bool D2DRenderer::BeginFrame() {
     return true;
 }
 
-bool D2DRenderer::EndFrame(HDC paintDc) {
+bool D2DRenderer::EndFrame(HDC paintDc, bool present) {
     if (!m_rt || !m_memDc) return false;
     const HRESULT hr = m_rt->EndDraw();
     if (hr == D2DERR_RECREATE_TARGET) {
@@ -208,6 +212,7 @@ bool D2DRenderer::EndFrame(HDC paintDc) {
         return false;
     }
     if (FAILED(hr)) return false;
+    if (!present) return true;
 
     if (paintDc) {
         BitBlt(paintDc, 0, 0, static_cast<int>(m_widthPx), static_cast<int>(m_heightPx), m_memDc, 0, 0, SRCCOPY);
@@ -219,6 +224,47 @@ bool D2DRenderer::EndFrame(HDC paintDc) {
         }
     }
     return true;
+}
+
+void D2DRenderer::DrawPolyline(std::span<const D2D1_POINT_2F> points, D2D1_COLOR_F color, float strokeWidth) {
+    if (!m_rt || points.size() < 2) return;
+    ComPtr<ID2D1PathGeometry> geo;
+    if (FAILED(m_d2dFactory->CreatePathGeometry(&geo))) return;
+    ComPtr<ID2D1GeometrySink> sink;
+    if (FAILED(geo->Open(&sink))) return;
+    sink->BeginFigure(points.front(), D2D1_FIGURE_BEGIN_HOLLOW);
+    for (size_t i = 1; i < points.size(); ++i) sink->AddLine(points[i]);
+    sink->EndFigure(D2D1_FIGURE_END_OPEN);
+    if (FAILED(sink->Close())) return;
+    m_rt->DrawGeometry(geo.Get(), Brush(color), strokeWidth, m_roundStroke.Get());
+}
+
+void D2DRenderer::PushClip(D2D1_RECT_F rc) {
+    if (m_rt) m_rt->PushAxisAlignedClip(rc, D2D1_ANTIALIAS_MODE_ALIASED);
+}
+
+void D2DRenderer::PopClip() {
+    if (m_rt) m_rt->PopAxisAlignedClip();
+}
+
+bool D2DRenderer::CaptureSnapshot(size_t slot) {
+    if (slot >= m_snapshots.size() || !m_rt || !m_dibBits) return false;
+    GdiFlush(); // the last frame must be fully in the back buffer before it is copied
+    const D2D1_BITMAP_PROPERTIES props =
+        D2D1::BitmapProperties(D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_IGNORE), m_dpi, m_dpi);
+    m_snapshots[slot].Reset();
+    return SUCCEEDED(m_rt->CreateBitmap(D2D1::SizeU(m_widthPx, m_heightPx), m_dibBits, m_widthPx * 4u, props,
+                                        m_snapshots[slot].GetAddressOf()));
+}
+
+bool D2DRenderer::DrawSnapshot(size_t slot, D2D1_RECT_F dest, float opacity) {
+    if (slot >= m_snapshots.size() || !m_snapshots[slot] || !m_rt) return false;
+    m_rt->DrawBitmap(m_snapshots[slot].Get(), dest, opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
+    return true;
+}
+
+void D2DRenderer::ReleaseSnapshots() noexcept {
+    for (auto& s : m_snapshots) s.Reset();
 }
 
 size_t D2DRenderer::LayoutKeyHash::operator()(const LayoutKey& k) const noexcept {
@@ -258,8 +304,8 @@ IDWriteTextLayout* D2DRenderer::CachedLayout(std::wstring_view text, TextStyle s
     return raw;
 }
 
-float D2DRenderer::MeasureTextWidth(std::wstring_view text, TextStyle style) {
-    IDWriteTextLayout* layout = CachedLayout(text, style, 1000.0f, 100.0f,
+float D2DRenderer::MeasureTextWidth(std::wstring_view text, TextStyle style, float maxWidth) {
+    IDWriteTextLayout* layout = CachedLayout(text, style, maxWidth, 100.0f,
                                              DWRITE_TEXT_ALIGNMENT_LEADING, DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
     if (!layout) return 0.0f;
     DWRITE_TEXT_METRICS m{};

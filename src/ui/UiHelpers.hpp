@@ -23,6 +23,15 @@ namespace cadence::ui {
 
 inline constexpr double kMaxRate = 500.0;
 
+// True when the window in front belongs to Cadence: the main window, the macro editor or one of their dialogs
+[[nodiscard]] inline bool ForegroundIsCadence() noexcept {
+    const HWND fg = GetForegroundWindow();
+    if (!fg) return false;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(fg, &pid);
+    return pid == GetCurrentProcessId();
+}
+
 // The window turns over in this time when switching between the autoclicker and the macros
 inline constexpr float kFlipDurationMs = 560.0f;
 

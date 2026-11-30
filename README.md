@@ -5,7 +5,7 @@
 <h1 align="center">Cadence</h1>
 
 <p align="center">
-  Fast, native Windows 11 autoclicker (CPS) and key presser (KPS) written in C++23 and Direct2D.<br />
+  Fast, native Windows 11 autoclicker (CPS), key presser (KPS) and macro tool written in C++23 and Direct2D.<br />
   Made by Solid.
 </p>
 
@@ -21,7 +21,17 @@
 4. Pick **Mouse CPS** or **Keyboard KPS**, set your speed, and press your hotkey (`F6` for mouse, `F7` for keyboard).
 5. Press `F12` at any time for an instant emergency stop that releases all held keys/buttons.
 
-Config and presets are saved automatically to `%APPDATA%\Cadence\config.json`.
+Config and presets are saved automatically to `%APPDATA%\Cadence\config.json`, macros to `%APPDATA%\Cadence\macros.cadmacro`.
+
+### Macros
+
+Click the circling arrows in the title bar (or press `Ctrl+Tab`) to turn the window over to the macro side.
+
+1. Press **New macro**, give it a trigger (any key or mouse button, with `Ctrl`/`Shift`/`Alt`/`Win` if you like) and add actions, or press **Record** (`Ctrl+F10`) and play.
+2. **Test run** plays it once after 3 seconds, `Esc` stops it. **Save** puts it in the list.
+3. Press `Home` (or **Enable Macros**) to arm all macros, then use their triggers in your game.
+
+TGM Macro projects (`.tmacroproj`, `.tgm`) and AMC scripts (`.amc`) can be dropped onto the window to import them. Imported macros start switched off.
 
 ## What it does
 
@@ -31,6 +41,7 @@ Config and presets are saved automatically to `%APPDATA%\Cadence\config.json`.
 - **Global Hotkeys**: Uses Raw Input (`RIDEV_INPUTSINK`) instead of global hooks, so mouse side buttons (`X1`, `X2`, `Middle`) and keyboard keys work without input lag. Synthetic `SendInput` events are filtered out.
 - **Safety**: Automatically stops or arms when the Cadence window is focused/hovered, optional Target-Window Lock so it only fires inside a specific process, plus a global kill hotkey (`F12`).
 - **Telemetry & Profiles**: Live measured CPS/KPS, P99 error, sparkline graph, system tray mode, and JSON profile import/export.
+- **Macros**: Key presses with modifiers, mouse clicks, moves (jump or glide), scrolling, typed text, fixed or random waits, notes and repeat groups that can be nested. Triggers run in Toggle, Hold, On press or On release mode, with speed, input-per-second limit and run limit per macro. The editor has undo/redo, copy/paste, a recorder (pauses, click positions, mouse movement) and a test run. Triggers sleep while a Cadence window has focus.
 - **Auto-Updater**: Checks GitHub Releases on startup via native WinHTTP and lets you update and restart in-app, postpone, or ignore updates (can also be toggled in Settings).
 
 ## Default Hotkeys
@@ -39,7 +50,9 @@ Config and presets are saved automatically to `%APPDATA%\Cadence\config.json`.
 | --- | --- | --- |
 | Mouse CPS | `F6` | Toggle |
 | Keyboard KPS | `F7` | Hold |
-| Emergency Kill | `F12` | Instant stop |
+| Emergency Kill | `F12` | Instant stop (clicker and macros) |
+| Macros on / off | `Home` | Toggle |
+| Record in the macro editor | `Ctrl+F10` | Start / stop |
 
 You can rebind all of these in the UI to any key or mouse button (`Middle`, `X1`, `X2`).
 

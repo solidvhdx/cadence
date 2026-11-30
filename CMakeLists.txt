@@ -159,6 +159,8 @@ add_library(cadence_core STATIC
     src/core/MacroWin32.cpp
     src/core/MacroEngine.hpp
     src/core/MacroEngine.cpp
+    src/core/MacroEdit.hpp
+    src/core/MacroEdit.cpp
 )
 target_include_directories(cadence_core PUBLIC src)
 target_link_libraries(cadence_core PUBLIC
@@ -191,6 +193,12 @@ add_executable(Cadence WIN32
     src/ui/MainWindowUpdate.cpp
     src/ui/MainWindowInput.cpp
     src/ui/MainWindowMacros.cpp
+    src/ui/MacroText.hpp
+    src/ui/MacroText.cpp
+    src/ui/MacroEditor.hpp
+    src/ui/MacroEditorLayout.hpp
+    src/ui/MacroEditor.cpp
+    src/ui/MacroEditorRender.cpp
     resources/app.manifest
     resources/app.rc
 )
@@ -234,6 +242,7 @@ add_executable(test_core
     tests/TestHarness.hpp
     tests/test_core.cpp
     tests/test_macro.cpp
+    tests/test_macro_edit.cpp
 )
 target_link_libraries(test_core PRIVATE cadence_core)
 
@@ -268,6 +277,11 @@ set(CADENCE_TEST_CASES
     MacroRunnerGlide
     MacroEngineTriggers
     MacroEngineRetriggerAndShutdown
+    MacroEditPathsAndSelection
+    MacroEditInsertAndDelete
+    MacroEditMoveGroupDuplicate
+    MacroEditEstimate
+    MacroRecordBuild
 )
 foreach(test_case IN LISTS CADENCE_TEST_CASES)
     add_test(NAME ${test_case} COMMAND test_core ${test_case})

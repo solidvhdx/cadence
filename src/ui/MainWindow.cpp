@@ -41,12 +41,12 @@ MainWindow::MainWindow() {
             // Keep the unreadable file: the next save would otherwise overwrite the user's settings with defaults
             const auto backup = ConfigManager::BackupFile(configPath);
             m_startupNotice = std::wstring(DescribeConfigLoadError(loaded.error())) +
-                (backup ? L" — backup saved as config.json.bak" : L" — defaults loaded");
+                (backup ? L" - backup saved as config.json.bak" : L" - defaults loaded");
         }
     } else if (m_config.loadedVersion > kConfigVersion) {
         // Written by a newer Cadence: unknown settings would be lost on the next save
         if (ConfigManager::BackupFile(configPath)) {
-            m_startupNotice = L"Settings from a newer Cadence — backup saved as config.json.bak";
+            m_startupNotice = L"Settings from a newer Cadence - backup saved as config.json.bak";
         }
     }
 
@@ -99,6 +99,7 @@ void MainWindow::ShowToast(std::wstring text, bool isDanger) {
 }
 
 MainWindow::~MainWindow() {
+    m_editor.reset();
     m_macroEngine.reset(); // stops and joins every running macro
     StopUpdateWorkers();
     RemoveTrayIcon();
@@ -294,7 +295,7 @@ bool MainWindow::Create(HINSTANCE hInstance, bool previewUpdate) {
     m_macroEngine->SetMacros(m_macroProject.macros);
     m_macrosEnabled = m_config.settings.macrosOnStart;
     m_macroEngine->SetEnabled(m_macrosEnabled);
-    m_macroEngine->SetInputSuspended(GetForegroundWindow() == m_hwnd); // triggers sleep while Cadence has focus
+    m_macroEngine->SetInputSuspended(ForegroundIsCadence()); // triggers sleep while Cadence has focus
 
     // Macro files can be dropped onto the window; an elevated window must allow the drop messages explicitly
     if (m_isElevated) {
@@ -347,9 +348,7 @@ void MainWindow::ApplyWindowChrome() {
 }
 
 float MainWindow::ComputeDesiredHeightDip() const noexcept {
-    if (m_macroSide) {
-        return ComputeMacroHeightDip();
-    }
+    // The macro side fills the same height as the autoclicker side, so turning the window never resizes it.
     // Titlebar(40) + Mode/Tabs(84) + Footer(84) = 208 base
     constexpr float base = 208.0f;
     if (m_tab == ViewTab::Telemetry) {
@@ -391,6 +390,7 @@ void MainWindow::SetAlwaysOnTop(bool onTop) {
     if (!m_hwnd) return;
     SetWindowPos(m_hwnd, onTop ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (m_editor) m_editor->SetTopmost(onTop); // otherwise the pinned window would cover the editor
 }
 
 void MainWindow::InitTrayIcon() {
@@ -402,7 +402,7 @@ void MainWindow::InitTrayIcon() {
     nid.uFlags           = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_APP_TRAY_ICON;
     nid.hIcon            = m_iconSmallIdle;
-    wcscpy_s(nid.szTip, L"Cadence — Ready");
+    wcscpy_s(nid.szTip, L"Cadence - Ready");
     m_trayAdded = Shell_NotifyIconW(NIM_ADD, &nid) != FALSE;
 }
 
@@ -418,16 +418,16 @@ void MainWindow::UpdateTrayIconState() {
 
     if (macrosRunning > 0 && st != EngineState::Active) {
         nid.hIcon = m_iconSmallActive;
-        wcscpy_s(nid.szTip, L"Cadence — Macro running");
+        wcscpy_s(nid.szTip, L"Cadence - Macro running");
     } else if (st == EngineState::Active) {
         nid.hIcon = m_iconSmallActive;
-        wcscpy_s(nid.szTip, L"Cadence — Running");
+        wcscpy_s(nid.szTip, L"Cadence - Running");
     } else if (st == EngineState::Armed || st == EngineState::Paused) {
         nid.hIcon = m_iconSmallArmed;
-        wcscpy_s(nid.szTip, st == EngineState::Armed ? L"Cadence — Armed" : L"Cadence — Paused");
+        wcscpy_s(nid.szTip, st == EngineState::Armed ? L"Cadence - Armed" : L"Cadence - Paused");
     } else {
         nid.hIcon = m_iconSmallIdle;
-        wcscpy_s(nid.szTip, L"Cadence — Ready");
+        wcscpy_s(nid.szTip, L"Cadence - Ready");
     }
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
@@ -478,7 +478,7 @@ void MainWindow::ShowTrayContextMenu() {
 
     if (cmd == 1001) ShowFromTray();
     else if (cmd == 1002) PanicStopAll();
-    else if (cmd == 1003) DestroyWindow(m_hwnd);
+    else if (cmd == 1003) SendMessageW(m_hwnd, WM_CLOSE, 0, 0);
 }
 
 void MainWindow::SyncEngineAndHotkeys() {
@@ -541,22 +541,8 @@ void MainWindow::StepAnimations() {
     }
 
     if (m_flipping) {
-        m_flipT = std::min(1.0f, m_flipT + 16.0f / kFlipDurationMs);
-        m_swapIconAngle = m_swapIconStartAngle - 180.0f * EaseInOutCubic(m_flipT);
-        if (!m_flipSwapped && m_flipT >= 0.5f) {
-            // Edge-on: switch the content and the window height while nothing of either side is visible
-            m_flipSwapped = true;
-            m_macroSide   = m_flipToMacros;
-            m_config.settings.showMacros = m_macroSide;
-            SaveConfigNow();
-            UpdateWindowSizeForLayout();
-        }
-        if (m_flipT >= 1.0f) {
-            m_flipping = false;
-            m_swapIconAngle = std::fmod(m_swapIconAngle, 360.0f);
-        } else {
-            stillMoving = true;
-        }
+        AdvanceFlip();
+        if (m_flipping) stillMoving = true;
     }
 
     if (m_updateDownloading && m_updateShared) {
@@ -710,21 +696,30 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_ACTIVATE: {
             const bool active = (LOWORD(wParam) != WA_INACTIVE);
             m_engine.NotifyAppFocusChanged(active);
-            // Triggers sleep while Cadence or one of its dialogs has focus: the macro would type into Cadence
-            if (m_macroEngine) m_macroEngine->SetInputSuspended(active || m_systemDialogOpen);
             if (!active) {
                 if (m_profileOpen)   { m_profileOpen = false; m_namingProfile = false; }
                 if (m_editingRate)   { CommitRateEdit(); }
                 m_searchFocused = false;
-                // A dialog of Cadence taking focus is not the user switching to the game
-                if (!m_pendingRunId.empty() && m_macroEngine && !m_systemDialogOpen) {
-                    const std::string id = std::exchange(m_pendingRunId, {});
-                    if (GetTickCount64() - m_pendingRunSinceMs <= 30'000ULL) m_macroEngine->Start(id, 1);
-                }
                 RequestRender();
             }
             return 0;
         }
+
+        case WM_ACTIVATEAPP: {
+            // Triggers sleep while any Cadence window (this one, the editor, a dialog) has focus:
+            // a macro started then would click and type into Cadence itself
+            const bool ours = wParam != FALSE;
+            if (m_macroEngine) m_macroEngine->SetInputSuspended(ours);
+            if (!ours && !m_pendingRunId.empty() && m_macroEngine) {
+                const std::string id = std::exchange(m_pendingRunId, {});
+                if (GetTickCount64() - m_pendingRunSinceMs <= 30'000ULL) m_macroEngine->Start(id, 1);
+            }
+            return 0;
+        }
+
+        case WM_APP_EDITOR_CLOSED:
+            if (wParam == m_editorGeneration) m_editor.reset();
+            return 0;
 
         case WM_INPUT:
             m_hotkeys.ProcessRawInput(lParam);
@@ -818,7 +813,7 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                         ShellExecuteW(m_hwnd, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                     }
                     m_updateModalOpen = false;
-                    ShowToast(std::wstring(DescribeUpdateError(reason)) + L" — opened GitHub release", false);
+                    ShowToast(std::wstring(DescribeUpdateError(reason)) + L" - opened GitHub release", false);
                 } else {
                     ShowToast(std::wstring(DescribeUpdateError(reason)), true);
                 }
@@ -900,6 +895,11 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             HDC hdc = BeginPaint(m_hwnd, &ps);
             Render(hdc);
             EndPaint(m_hwnd, &ps);
+            // During the flip, draw one frame per screen refresh: the 16 ms timer only manages about 30 per second
+            if (m_flipping && SUCCEEDED(DwmFlush())) {
+                AdvanceFlip();
+                RequestRender();
+            }
             return 0;
         }
 
@@ -911,10 +911,13 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 static_cast<UpdateStage>(m_updateShared->stage.load(std::memory_order_acquire)) == UpdateStage::Installing) {
                 return 0; // Allow the in-flight executable swap & relaunch to complete cleanly
             }
+            // An open macro editor with unsaved changes asks first; staying there cancels quitting
+            if (m_editor && !m_editor->RequestClose()) return 0;
             DestroyWindow(m_hwnd);
             return 0;
 
         case WM_DESTROY:
+            m_editor.reset();
             m_macroEngine.reset(); // every change is saved when it happens
             StopUpdateWorkers();
             m_engine.SetStateChangedCallback(nullptr);
@@ -933,7 +936,7 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
 }
 
 // =============================================================================
-// RENDERING (PRECISION CRAFT — ULTRA-LOW-RAM DIRECT2D + DIRECTWRITE)
+// RENDERING (PRECISION CRAFT - ULTRA-LOW-RAM DIRECT2D + DIRECTWRITE)
 // =============================================================================
 
 } // namespace cadence::ui

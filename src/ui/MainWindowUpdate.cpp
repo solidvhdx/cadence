@@ -203,7 +203,7 @@ void MainWindow::RenderUpdateModal(float w, float h) {
         m_renderer.DrawText(L"Update now", updRc, TextStyle::BodyMedium, ThemeTokens::kTextWhite, DWRITE_TEXT_ALIGNMENT_CENTER);
         RegisterHit(updRc, "upd_now", [this]() {
             if (m_updatePreviewOnly) {
-                ShowToast(L"Preview mode — update button works!", false);
+                ShowToast(L"Preview mode - update button works!", false);
                 return;
             }
             StartUpdateDownloadAsync();

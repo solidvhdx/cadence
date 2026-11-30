@@ -6,6 +6,7 @@
 #include <dwrite.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -40,10 +41,17 @@ public:
     bool Resize(uint32_t widthPx, uint32_t heightPx, float dpi);
 
     bool BeginFrame();
-    bool EndFrame(HDC paintDc = nullptr);
+    bool EndFrame(HDC paintDc = nullptr, bool present = true); // present = false keeps the frame off screen
+
+    // A finished frame kept as a bitmap: an animation can then move and scale the picture every frame
+    // without drawing all of its text and shapes again (software rendering would not keep up)
+    bool CaptureSnapshot(size_t slot);
+    bool DrawSnapshot(size_t slot, D2D1_RECT_F dest, float opacity = 1.0f);
+    void ReleaseSnapshots() noexcept;
 
     [[nodiscard]] float Dpi() const noexcept { return m_dpi; }
-    [[nodiscard]] float MeasureTextWidth(std::wstring_view text, TextStyle style);
+    // Width including trailing spaces; text wider than maxWidth is measured as maxWidth
+    [[nodiscard]] float MeasureTextWidth(std::wstring_view text, TextStyle style, float maxWidth = 1000.0f);
 
     // Precision Craft Primitives
     void Clear(D2D1_COLOR_F color);
@@ -58,6 +66,10 @@ public:
     void DrawLine(float x1, float y1, float x2, float y2, D2D1_COLOR_F color, float strokeWidth = 1.0f);
     void FillCircle(float cx, float cy, float r, D2D1_COLOR_F color);
     void DrawCircle(float cx, float cy, float r, D2D1_COLOR_F color, float strokeWidth = 1.0f);
+    void DrawPolyline(std::span<const D2D1_POINT_2F> points, D2D1_COLOR_F color, float strokeWidth = 1.0f);
+    // Everything drawn until PopClip stays inside rc
+    void PushClip(D2D1_RECT_F rc);
+    void PopClip();
 
     void DrawText(std::wstring_view text,
                   D2D1_RECT_F rc,
@@ -118,6 +130,8 @@ private:
 
     HDC     m_memDc     = nullptr;
     HBITMAP m_dibBitmap = nullptr;
+    void*   m_dibBits   = nullptr;
+    std::array<Microsoft::WRL::ComPtr<ID2D1Bitmap>, 2> m_snapshots;
     HBITMAP m_oldBitmap = nullptr;
 
     Microsoft::WRL::ComPtr<ID2D1Factory>         m_d2dFactory;

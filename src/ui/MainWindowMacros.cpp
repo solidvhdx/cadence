@@ -1,4 +1,5 @@
 #include "ui/MainWindow.hpp"
+#include "ui/MacroText.hpp"
 #include "ui/UiHelpers.hpp"
 
 #include "core/MacroFormat.hpp"
@@ -20,63 +21,9 @@ namespace cadence::ui {
 
 namespace {
 
-constexpr int   kMacroMaxRows   = 6;
 constexpr float kMacroRowH      = 48.0f;
-constexpr float kMacroHeaderH   = 84.0f;   // search row, tabs, divider
-constexpr float kMacroDropH     = 60.0f;   // import drop zone with its spacing
-constexpr float kMacroEmptyH    = 96.0f;
-
-std::wstring TriggerModeLabel(macro::TriggerMode mode) {
-    switch (mode) {
-        case macro::TriggerMode::Toggle:    return L"Toggle";
-        case macro::TriggerMode::Hold:      return L"Hold";
-        case macro::TriggerMode::OnPress:   return L"On press";
-        case macro::TriggerMode::OnRelease: return L"On release";
-    }
-    return L"Toggle";
-}
-
-std::wstring ModifierPrefix(uint8_t mods) {
-    std::wstring s;
-    if (mods & macro::kModCtrl)  s += L"Ctrl+";
-    if (mods & macro::kModShift) s += L"Shift+";
-    if (mods & macro::kModAlt)   s += L"Alt+";
-    if (mods & macro::kModWin)   s += L"Win+";
-    return s;
-}
-
-std::wstring MouseInputLabel(macro::MouseInput input) {
-    switch (input) {
-        case macro::MouseInput::Left:       return L"Left click";
-        case macro::MouseInput::Right:      return L"Right click";
-        case macro::MouseInput::Middle:     return L"Middle";
-        case macro::MouseInput::X1:         return L"Mouse 4";
-        case macro::MouseInput::X2:         return L"Mouse 5";
-        case macro::MouseInput::WheelUp:    return L"Wheel up";
-        case macro::MouseInput::WheelDown:  return L"Wheel down";
-        case macro::MouseInput::WheelLeft:  return L"Wheel left";
-        case macro::MouseInput::WheelRight: return L"Wheel right";
-    }
-    return L"Mouse";
-}
-
-// Short label for the trigger keycap
-std::wstring TriggerLabel(const macro::Macro& m) {
-    if (const auto* k = std::get_if<macro::KeyTrigger>(&m.trigger)) return ModifierPrefix(k->modifiers) + FormatVkName(k->vk);
-    if (const auto* t = std::get_if<macro::MouseTrigger>(&m.trigger)) return ModifierPrefix(t->modifiers) + MouseInputLabel(t->input);
-    if (std::holds_alternative<macro::ColorTrigger>(m.trigger)) return L"Color";
-    return L"No trigger";
-}
-
-std::optional<macro::TriggerMode> TriggerModeOf(const macro::Macro& m) {
-    if (const auto* k = std::get_if<macro::KeyTrigger>(&m.trigger)) return k->mode;
-    if (const auto* t = std::get_if<macro::MouseTrigger>(&m.trigger)) return t->mode;
-    return std::nullopt;
-}
-
-std::wstring ActionCountLabel(size_t n) {
-    return n == 1 ? L"1 action" : std::format(L"{} actions", n);
-}
+constexpr float kMacroFooterH   = 84.0f;
+constexpr float kMacroDropH     = 40.0f;   // import drop zone, 10 px apart from the list and the footer
 
 std::wstring ShortName(const std::string& utf8, size_t maxChars) {
     std::wstring name = Utf8ToWide(utf8);
@@ -152,7 +99,7 @@ void MainWindow::LoadMacros() {
     std::error_code ec;
     std::filesystem::copy_file(path, backup, std::filesystem::copy_options::overwrite_existing, ec);
     std::wstring notice = Utf8ToWide(std::string(macro::DescribeMacroFileError(loaded.error())));
-    notice += ec ? L" — macros not loaded" : L" — backup saved as macros.cadmacro.bak";
+    notice += ec ? L" - macros not loaded" : L" - backup saved as macros.cadmacro.bak";
     m_startupNotice = m_startupNotice.empty() ? notice : m_startupNotice + L" · " + notice;
 }
 
@@ -170,7 +117,6 @@ void MainWindow::SaveMacros() {
 void MainWindow::ApplyMacroChange() {
     if (m_macroEngine) m_macroEngine->SetMacros(m_macroProject.macros);
     SaveMacros();
-    UpdateWindowSizeForLayout();
     UpdateTrayIconState();
     RequestRender();
 }
@@ -184,6 +130,7 @@ void MainWindow::UpdatePanicFallback() {
 void MainWindow::PanicStopAll() {
     m_engine.PanicStop();
     m_pendingRunId.clear();
+    if (m_editor) m_editor->StopActivity(); // test run and recording
     if (m_macroEngine) {
         m_macrosEnabled = false;
         m_macroEngine->SetEnabled(false); // stops every macro, held keys and buttons are released by each run
@@ -191,7 +138,7 @@ void MainWindow::PanicStopAll() {
     }
     UpdatePanicFallback();
     UpdateTrayIconState();
-    ShowToast(L"Halted — all inputs released", true);
+    ShowToast(L"Halted - all inputs released", true);
     RequestRender();
 }
 
@@ -200,12 +147,14 @@ void MainWindow::SetMacrosEnabled(bool enabled) {
     if (m_macroEngine) m_macroEngine->SetEnabled(enabled);
     UpdatePanicFallback();
     UpdateTrayIconState();
-    ShowToast(enabled ? L"Macros on — triggers are armed" : L"Macros off", !enabled);
+    ShowToast(enabled ? L"Macros on - triggers are armed" : L"Macros off", !enabled);
     RequestRender();
 }
 
 void MainWindow::OnMacroRawInput(bool isMouse, uint16_t code, bool isDown) {
     if (!m_macroEngine) return;
+    // The editor's recorder takes everything while it records; Esc stops its test run
+    if (m_editor && m_editor->HandleRawInput(isMouse, code, isDown)) return;
     const HotkeyBinding binding{isMouse ? HotkeySource::Mouse : HotkeySource::Keyboard, code};
     if (binding == m_config.settings.macroToggleHotkey) {
         const bool typing = m_editingRate || m_namingProfile || m_searchFocused;
@@ -235,7 +184,7 @@ void MainWindow::OnMacroStateChanged() {
             if (!m_macroEngine->IsRunning(m.id) && m_macroEngine->FailedInputs(m.id) > 0) {
                 m_inputBlockedShown = true;
                 ShowToast(m_isElevated ? L"Windows blocked some macro input"
-                                       : L"Windows blocked macro input — the game may need Cadence as admin", true);
+                                       : L"Windows blocked macro input - the game may need Cadence as admin", true);
                 break;
             }
         }
@@ -245,14 +194,14 @@ void MainWindow::OnMacroStateChanged() {
 
 void MainWindow::RunMacroOnceWhenAway(const std::string& id) {
     if (!m_macroEngine) return;
-    if (GetForegroundWindow() != m_hwnd) {
+    if (!ForegroundIsCadence()) {
         m_macroEngine->Start(id, 1);
         return;
     }
     // Started now, the macro would click and type into Cadence itself
     m_pendingRunId      = id;
     m_pendingRunSinceMs = GetTickCount64();
-    ShowToast(L"Switch to your game within 30 s — the macro runs when Cadence loses focus", false);
+    ShowToast(L"Switch to your game within 30 s - the macro runs when Cadence loses focus", false);
 }
 
 // =============================================================================
@@ -265,23 +214,82 @@ void MainWindow::FlipSide() {
     m_profileOpen        = false;
     m_namingProfile      = false;
     m_searchFocused      = false;
+    m_hoverId.clear();
+    CaptureFlipFaces();
     m_flipping           = true;
     m_flipSwapped        = false;
     m_flipToMacros       = !m_macroSide;
     m_flipT              = 0.0f;
     m_swapIconStartAngle = m_swapIconAngle;
-    m_hoverId.clear();
+    m_flipStart          = std::chrono::steady_clock::now(); // after the capture, so the first frame is not skipped
     StartAnimTimer();
+    RequestRender();
 }
 
-float MainWindow::ComputeMacroHeightDip() const noexcept {
-    constexpr float base = ThemeTokens::kTitlebarHeight + kMacroHeaderH + 84.0f; // + footer
-    if (m_macroTab == MacroTab::Settings) {
-        return base + 44.0f + 42.0f + 30.0f + 46.0f; // toggle, hotkey, hint, buttons
+void MainWindow::CaptureFlipFaces() {
+    // Draw both sides once, without hover effects. The side being turned to comes first, so the titlebar
+    // positions that the drag area uses are those of the current side when this returns.
+    m_flipSnapshots = false;
+    const bool  current      = m_macroSide;
+    const float currentAngle = m_swapIconAngle;
+    bool ok = true;
+    for (const size_t slot : {size_t{1}, size_t{0}}) {
+        m_macroSide     = (slot == 0) ? current : !current;
+        m_swapIconAngle = (slot == 0) ? currentAngle : currentAngle - 180.0f;
+        if (!m_renderer.BeginFrame()) {
+            ok = false;
+            break;
+        }
+        m_hits.clear();
+        m_renderer.Clear(ThemeTokens::kBgCanvas);
+        RenderFace(m_widthDip, m_heightDip);
+        ok = m_renderer.EndFrame(nullptr, false) && m_renderer.CaptureSnapshot(slot) && ok;
     }
-    const size_t n = m_macroProject.macros.size();
-    const float listH = (n == 0) ? kMacroEmptyH : static_cast<float>(std::min<size_t>(n, kMacroMaxRows)) * kMacroRowH;
-    return base + listH + kMacroDropH;
+    m_macroSide     = current;
+    m_swapIconAngle = currentAngle;
+    m_hits.clear();
+    m_flipSnapshots = ok;
+    if (!ok) m_renderer.ReleaseSnapshots();
+}
+
+void MainWindow::AdvanceFlip() {
+    if (!m_flipping) return;
+    const auto elapsed = std::chrono::duration<float, std::milli>(std::chrono::steady_clock::now() - m_flipStart).count();
+    m_flipT = std::clamp(elapsed / kFlipDurationMs, 0.0f, 1.0f);
+    m_swapIconAngle = m_swapIconStartAngle - 180.0f * EaseInOutCubic(m_flipT);
+    if (!m_flipSwapped && m_flipT >= 0.5f) {
+        // Edge-on: the other side takes over (input, hit areas) while nothing of either side is visible
+        m_flipSwapped = true;
+        m_macroSide   = m_flipToMacros;
+        m_config.settings.showMacros = m_macroSide;
+        SaveConfigNow();
+    }
+    if (m_flipT >= 1.0f) {
+        m_flipping      = false;
+        m_flipSnapshots = false;
+        m_swapIconAngle = std::fmod(m_swapIconStartAngle - 180.0f, 360.0f);
+        m_renderer.ReleaseSnapshots();
+    }
+}
+
+void MainWindow::RenderFlipFrame(float w, float h) {
+    // The face narrows to an edge and opens out again as the other side, darkening towards the edge
+    // like a card seen side-on
+    const float e      = EaseInOutCubic(m_flipT);
+    const float scale  = std::max(0.015f, std::abs(std::cos(e * 3.14159265f)));
+    const float halfW  = w * 0.5f * scale;
+    const D2D1_RECT_F face{w * 0.5f - halfW, 0.0f, w * 0.5f + halfW, h};
+    const bool  second = m_flipT >= 0.5f;
+
+    m_renderer.Clear(ThemeTokens::kFlipBackdrop);
+    if (!m_flipSnapshots || !m_renderer.DrawSnapshot(second ? 1 : 0, face)) {
+        // No snapshot (out of memory): draw the face live, which is slower but correct
+        m_renderer.SetTransform(D2D1::Matrix3x2F::Scale(scale, 1.0f, D2D1::Point2F(w * 0.5f, h * 0.5f)));
+        m_renderer.FillRect({0.0f, 0.0f, w, h}, ThemeTokens::kBgCanvas);
+        RenderFace(w, h);
+        m_renderer.SetTransform(D2D1::Matrix3x2F::Identity());
+    }
+    m_renderer.FillRect(face, HexColor(0x000000, (1.0f - scale) * 0.6f));
 }
 
 // =============================================================================
@@ -306,16 +314,14 @@ void MainWindow::RenderMacroHeader(float w, float& y) {
         RequestRender();
     });
 
-    // New macro (the editor arrives with the next update)
+    // New macro, made in the editor
     const D2D1_RECT_F nRc{w - pad - 100.0f, y, w - pad, y + 32.0f};
     m_renderer.FillRoundedRect(nRc, 8.0f, IsHovered("m_new") ? ThemeTokens::kBgHover : ThemeTokens::kBgElevated);
     m_renderer.DrawRoundedRect(nRc, 8.0f, ThemeTokens::kHairlineStrong);
     m_renderer.DrawPlusIcon(nRc.left + 16.0f, (nRc.top + nRc.bottom) * 0.5f, 9.0f, ThemeTokens::kTextPrimary);
     m_renderer.DrawText(L"New macro", {nRc.left + 26.0f, nRc.top, nRc.right - 6.0f, nRc.bottom}, TextStyle::BodyMedium,
                         ThemeTokens::kTextPrimary);
-    RegisterHit(nRc, "m_new", [this]() {
-        ShowToast(L"The macro editor comes with the next update — import a TGM or AMC file for now", false);
-    });
+    RegisterHit(nRc, "m_new", [this]() { OpenMacroEditor(std::nullopt); });
     y += 42.0f;
 
     // Tabs + status
@@ -332,7 +338,6 @@ void MainWindow::RenderMacroHeader(float w, float& y) {
         RegisterHit(tr, tb.id, [this, t = tb.t]() {
             m_macroTab      = t;
             m_searchFocused = false;
-            UpdateWindowSizeForLayout();
             RequestRender();
         });
     }
@@ -362,27 +367,27 @@ void MainWindow::RenderMacroList(float w, float& y) {
 
     // A trigger on a key Cadence itself listens to never reaches the macros
     const auto reservedBy = [this](const macro::Macro& m) -> const wchar_t* {
-        std::optional<HotkeyBinding> b;
-        if (const auto* k = std::get_if<macro::KeyTrigger>(&m.trigger)) b = HotkeyBinding{HotkeySource::Keyboard, k->vk};
+        if (const auto* k = std::get_if<macro::KeyTrigger>(&m.trigger)) return ReservedBy(HotkeyBinding{HotkeySource::Keyboard, k->vk});
         if (const auto* t = std::get_if<macro::MouseTrigger>(&m.trigger)) {
-            b = HotkeyBinding{HotkeySource::Mouse, macro::MouseInputCode(t->input)};
+            return ReservedBy(HotkeyBinding{HotkeySource::Mouse, macro::MouseInputCode(t->input)});
         }
-        if (!b) return nullptr;
-        if (*b == m_config.settings.panicHotkey) return L"Emergency Kill";
-        if (*b == m_config.settings.macroToggleHotkey) return L"macros on/off";
-        if (*b == m_config.cps.hotkey || *b == m_config.kps.hotkey) return L"the autoclicker";
         return nullptr;
     };
 
+    // The window keeps the height of the autoclicker side: the list fills what is left between the header
+    // and the import zone, which sits right above the footer, and scrolls when it does not fit
+    const float dropTop    = m_heightDip - kMacroFooterH - 10.0f - kMacroDropH;
+    const float listBottom = dropTop - 10.0f;
+    const int   rowsSpace  = std::max(1, static_cast<int>((listBottom - y) / kMacroRowH));
+
     if (macros.empty()) {
-        m_renderer.DrawText(L"No macros yet", {pad, y + 22.0f, w - pad, y + 44.0f}, TextStyle::BodyMedium,
+        const float mid = std::max(y + 40.0f, (y + listBottom) * 0.5f);
+        m_renderer.DrawText(L"No macros yet", {pad, mid - 22.0f, w - pad, mid}, TextStyle::BodyMedium,
                             ThemeTokens::kTextPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
-        m_renderer.DrawText(L"Import a TGM project or an AMC script below", {pad, y + 46.0f, w - pad, y + 66.0f},
+        m_renderer.DrawText(L"Import a TGM project or an AMC script below", {pad, mid + 2.0f, w - pad, mid + 22.0f},
                             TextStyle::Body, ThemeTokens::kTextSecondary, DWRITE_TEXT_ALIGNMENT_CENTER);
-        y += kMacroEmptyH;
     } else {
         const auto visible   = VisibleMacroIndices();
-        const int  rowsSpace = std::min<int>(static_cast<int>(macros.size()), kMacroMaxRows);
         const int  maxScroll = std::max(0, static_cast<int>(visible.size()) - rowsSpace);
         m_macroScroll = std::clamp(m_macroScroll, 0, maxScroll);
         const float listTop = y;
@@ -404,7 +409,7 @@ void MainWindow::RenderMacroList(float w, float& y) {
             if (IsHovered(rowId) || IsHovered(moreId)) {
                 m_renderer.FillRect({0.0f, top, w, top + kMacroRowH}, HexColor(0xFFFFFF, 0.025f));
             }
-            RegisterHit({0.0f, top, w, top + kMacroRowH}, rowId, [this, i]() { ShowMacroMenu(i); });
+            RegisterHit({0.0f, top, w, top + kMacroRowH}, rowId, [this, i]() { OpenMacroEditor(i); });
 
             // On / off switch
             const D2D1_RECT_F swRc{pad, top + 15.0f, pad + 32.0f, top + 33.0f};
@@ -414,7 +419,7 @@ void MainWindow::RenderMacroList(float w, float& y) {
                 if (!mm.enabled && !macro::HasUsableTrigger(mm)) {
                     ShowToast(std::holds_alternative<macro::ColorTrigger>(mm.trigger)
                                   ? L"Color triggers arrive in a later update"
-                                  : L"This macro has no trigger yet — set one in the editor (next update)", true);
+                                  : L"This macro has no trigger yet. Click it to set one in the editor", true);
                     return;
                 }
                 mm.enabled = !mm.enabled;
@@ -480,23 +485,22 @@ void MainWindow::RenderMacroList(float w, float& y) {
             const float thumbY = listTop + 4.0f + (trackH - thumbH) * static_cast<float>(m_macroScroll) / static_cast<float>(maxScroll);
             m_renderer.FillRoundedRect({w - 4.0f, thumbY, w - 2.0f, thumbY + thumbH}, 1.0f, HexColor(0xFFFFFF, 0.18f));
         }
-        y = listTop + static_cast<float>(rowsSpace) * kMacroRowH;
     }
 
     // Import drop zone
-    y += 10.0f;
-    const D2D1_RECT_F dz{pad, y, w - pad, y + 40.0f};
+    y = std::max(dropTop, y + static_cast<float>(rowsSpace) * kMacroRowH + 10.0f);
+    const D2D1_RECT_F dz{pad, y, w - pad, y + kMacroDropH};
     const bool hov = IsHovered("m_import");
     if (hov) m_renderer.FillRoundedRect(dz, 8.0f, HexColor(0x3F6FE8, 0.08f));
     m_renderer.DrawDashedRoundedRect(dz, 8.0f, hov ? ThemeTokens::kAccentMacroText : HexColor(0xFFFFFF, 0.18f));
-    const std::wstring dzText = L"Drop .tmacroproj, .tgm or .amc here — or click to import";
+    const std::wstring dzText = L"Drop .tmacroproj, .tgm or .amc here - or click to import";
     const float tw = m_renderer.MeasureTextWidth(dzText, TextStyle::Body);
     const float cx = (dz.left + dz.right) * 0.5f;
     m_renderer.DrawImportIcon(cx - tw * 0.5f - 6.0f, (dz.top + dz.bottom) * 0.5f, hov ? ThemeTokens::kAccentMacroText : ThemeTokens::kTextSecondary);
     m_renderer.DrawText(dzText, {cx - tw * 0.5f + 8.0f, dz.top, cx + tw * 0.5f + 12.0f, dz.bottom}, TextStyle::Body,
                         hov ? ThemeTokens::kTextPrimary : ThemeTokens::kTextSecondary);
     RegisterHit(dz, "m_import", [this]() { ImportMacroDialog(); });
-    y += kMacroDropH - 10.0f;
+    y = dz.bottom + 10.0f;
 }
 
 void MainWindow::RenderMacroSettings(float w, float& y) {
@@ -578,6 +582,85 @@ void MainWindow::RenderMacroFooter(float w, float h) {
     RegisterHit(killRc, "kill_btn", [this]() { PanicStopAll(); });
 }
 
+// =============================================================================
+// Editor
+// =============================================================================
+const wchar_t* MainWindow::ReservedBy(const HotkeyBinding& binding) const noexcept {
+    if (binding == m_config.settings.panicHotkey) return L"Emergency Kill";
+    if (binding == m_config.settings.macroToggleHotkey) return L"macros on/off";
+    if (binding == m_config.cps.hotkey || binding == m_config.kps.hotkey) return L"the autoclicker";
+    return nullptr;
+}
+
+void MainWindow::OpenMacroEditor(std::optional<size_t> index) {
+    macro::Macro m;
+    const bool isNew = !index.has_value();
+    if (index) {
+        if (*index >= m_macroProject.macros.size()) return;
+        m = m_macroProject.macros[*index];
+    } else {
+        if (m_macroProject.macros.size() >= macro::kMaxMacros) {
+            ShowToast(L"Cadence holds at most 256 macros", true);
+            return;
+        }
+        m.name = std::format("Macro {}", m_macroProject.macros.size() + 1);
+    }
+
+    // One editor at a time: a second macro opens in it only when nothing there would be lost
+    if (m_editor && m_editor->Hwnd()) {
+        if (!isNew && m_editor->MacroId() == m.id) {
+            m_editor->BringToFront();
+            return;
+        }
+        if (m_editor->IsDirty() || m_editor->Busy()) {
+            m_editor->BringToFront();
+            ShowToast(L"Save or close the macro that is open in the editor first", true);
+            return;
+        }
+        m_editor->Load(m, isNew);
+        m_editor->BringToFront();
+        return;
+    }
+
+    MacroEditorHost host;
+    host.onSave     = [this](const macro::Macro& edited) { return StoreEditedMacro(edited); };
+    host.onClosed   = [hwnd = m_hwnd, gen = ++m_editorGeneration]() { PostMessageW(hwnd, WM_APP_EDITOR_CLOSED, gen, 0); };
+    host.reservedBy = [this](const HotkeyBinding& b) { return ReservedBy(b); };
+    host.pickPoint  = [this](std::function<void(POINT)> picked, std::function<void()> cancelled) {
+        m_hotkeys.BeginGlobalLeftClickCapture([picked](POINT pt, HWND) { picked(pt); }, std::move(cancelled));
+    };
+    m_editor = std::make_unique<MacroEditor>(std::move(host));
+    if (!m_editor->Open(m_hInstance, m_iconBig, m_iconSmallIdle, m, isNew, m_config.settings.alwaysOnTop)) {
+        m_editor.reset();
+        ShowToast(L"Could not open the macro editor", true);
+    }
+}
+
+std::optional<std::string> MainWindow::StoreEditedMacro(const macro::Macro& edited) {
+    macro::Macro copy = edited;
+    const bool usable = macro::HasUsableTrigger(copy);
+    const auto it = copy.id.empty() ? m_macroProject.macros.end()
+                                    : std::find_if(m_macroProject.macros.begin(), m_macroProject.macros.end(),
+                                                   [&](const macro::Macro& m) { return m.id == copy.id; });
+    if (it != m_macroProject.macros.end()) {
+        copy.enabled = it->enabled && usable; // switched on or off in the list meanwhile: that stays
+        *it = std::move(copy);
+        const std::string id = it->id;
+        ApplyMacroChange();
+        return id;
+    }
+    // New, or deleted from the list while it was open in the editor
+    if (m_macroProject.macros.size() >= macro::kMaxMacros) return std::nullopt;
+    copy.enabled = usable; // made here, so it works as soon as macros are on
+    m_macroProject.macros.push_back(std::move(copy));
+    macro::EnsureUniqueIds(m_macroProject);
+    const std::string id = m_macroProject.macros.back().id;
+    m_macroTab = MacroTab::List;
+    m_macroScroll = static_cast<int>(m_macroProject.macros.size()); // shows the new macro at the end
+    ApplyMacroChange();
+    return id;
+}
+
 std::vector<size_t> MainWindow::VisibleMacroIndices() const {
     std::vector<size_t> out;
     const std::wstring needle = LowerCase(m_macroSearch);
@@ -611,7 +694,8 @@ void MainWindow::ShowMacroMenu(size_t index) {
 
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    enum : UINT { kRun = 1, kDuplicate, kExport, kDelete };
+    enum : UINT { kRun = 1, kDuplicate, kExport, kDelete, kEdit };
+    AppendMenuW(menu, MF_STRING, kEdit, L"Edit...");
     AppendMenuW(menu, MF_STRING, kRun, running ? L"Stop" : L"Run once");
     AppendMenuW(menu, MF_STRING, kDuplicate, L"Duplicate");
     AppendMenuW(menu, MF_STRING, kExport, L"Export…");
@@ -632,6 +716,9 @@ void MainWindow::ShowMacroMenu(size_t index) {
     const size_t i = static_cast<size_t>(it - m_macroProject.macros.begin());
 
     switch (cmd) {
+        case kEdit:
+            OpenMacroEditor(i);
+            break;
         case kRun:
             if (running) {
                 m_macroEngine->Stop(id);
@@ -728,7 +815,7 @@ void MainWindow::ImportMacroFiles(const std::vector<std::filesystem::path>& file
     bool text  = false;
     std::wstring summary;
     for (const auto& l : loaded) {
-        summary += std::format(L"{} — {}{}\n", l.path.filename().wstring(),
+        summary += std::format(L"{} - {}{}\n", l.path.filename().wstring(),
                                Utf8ToWide(std::string(macro::DescribeImportFormat(l.result.format))),
                                l.result.sourceVersion.empty() ? L"" : L" " + Utf8ToWide(l.result.sourceVersion));
         size_t shown = 0;
@@ -784,10 +871,10 @@ void MainWindow::ImportMacroFiles(const std::vector<std::filesystem::path>& file
     macro::EnsureUniqueIds(m_macroProject);
     m_macroTab      = MacroTab::List;
     m_macroSearch.clear();
-    m_macroScroll   = std::max(0, static_cast<int>(m_macroProject.macros.size()) - kMacroMaxRows);
+    m_macroScroll   = static_cast<int>(m_macroProject.macros.size()); // clamped when drawn: shows the newest at the end
     ApplyMacroChange();
     ShowToast(added < total ? std::format(L"Imported {} of {} macros (limit reached)", added, total)
-                            : std::format(L"Imported {} macro{} — switch {} on in the list", added, added == 1 ? L"" : L"s",
+                            : std::format(L"Imported {} macro{} - switch {} on in the list", added, added == 1 ? L"" : L"s",
                                           added == 1 ? L"it" : L"them"),
               added < total);
 }

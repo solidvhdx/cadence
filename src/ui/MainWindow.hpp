@@ -9,10 +9,12 @@
 #include "core/Types.hpp"
 #include "core/UpdateChecker.hpp"
 #include "ui/D2DRenderer.hpp"
+#include "ui/MacroEditor.hpp"
 
 #include <shellapi.h>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <filesystem>
 #include <functional>
@@ -87,6 +89,7 @@ private:
     static constexpr UINT WM_APP_UPDATE_AVAILABLE = WM_APP + 3;
     static constexpr UINT WM_APP_UPDATE_DONE      = WM_APP + 4;
     static constexpr UINT WM_APP_MACRO_STATE      = WM_APP + 5;
+    static constexpr UINT WM_APP_EDITOR_CLOSED    = WM_APP + 6;
     static constexpr UINT_PTR kTimerAnim       = 1;
     static constexpr UINT_PTR kTimerTelemetry  = 2;
 
@@ -137,11 +140,13 @@ private:
 
     // Macro side (MainWindowMacros.cpp): the window flips between the autoclicker and the macros
     void  FlipSide();
+    void  CaptureFlipFaces();   // draws both sides once into snapshots, the flip then only scales pictures
+    void  AdvanceFlip();        // time based, so the flip takes the same time at any frame rate
+    void  RenderFlipFrame(float w, float h);
     void  RenderMacroHeader(float w, float& y);
     void  RenderMacroList(float w, float& y);
     void  RenderMacroSettings(float w, float& y);
     void  RenderMacroFooter(float w, float h);
-    float ComputeMacroHeightDip() const noexcept;
     void  LoadMacros();
     void  SaveMacros();
     void  ApplyMacroChange();
@@ -153,6 +158,9 @@ private:
     void  ImportMacroFiles(const std::vector<std::filesystem::path>& files);
     void  ExportMacrosDialog(std::optional<size_t> index);
     void  ShowMacroMenu(size_t index);
+    void  OpenMacroEditor(std::optional<size_t> index);   // nullopt: a new macro
+    std::optional<std::string> StoreEditedMacro(const macro::Macro& edited);
+    [[nodiscard]] const wchar_t* ReservedBy(const HotkeyBinding& binding) const noexcept;
     void  RunMacroOnceWhenAway(const std::string& id);
     void  HandleRButtonUp(float dipX, float dipY);
     [[nodiscard]] std::vector<size_t> VisibleMacroIndices() const;
@@ -303,12 +311,16 @@ private:
     // Macros
     macro::MacroProject                 m_macroProject;
     std::unique_ptr<macro::MacroEngine> m_macroEngine;
+    std::unique_ptr<MacroEditor>        m_editor;
+    WPARAM                              m_editorGeneration = 0; // a late "closed" message never closes a newer editor
     bool         m_macrosEnabled       = false;
     bool         m_macroSide           = false;  // which side is showing (switches halfway through a flip)
     bool         m_flipping            = false;
     bool         m_flipSwapped         = false;
     bool         m_flipToMacros        = false;
     float        m_flipT               = 0.0f;   // 0..1 through the flip
+    std::chrono::steady_clock::time_point m_flipStart{};
+    bool         m_flipSnapshots       = false;  // both sides captured: frames only scale the pictures
     float        m_swapIconAngle       = 0.0f;   // the arrows turn half a circle per flip
     float        m_swapIconStartAngle  = 0.0f;
     MacroTab     m_macroTab            = MacroTab::List;

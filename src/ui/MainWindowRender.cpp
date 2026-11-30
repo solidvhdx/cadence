@@ -18,16 +18,7 @@ void MainWindow::Render(HDC paintDc) {
     const float h = m_heightDip;
 
     if (m_flipping) {
-        // Turn the window over: the face narrows to an edge and opens out again as the other side,
-        // darkening towards the edge like a card seen side-on
-        const float e     = EaseInOutCubic(m_flipT);
-        const float scale = std::max(0.015f, std::abs(std::cos(e * 3.14159265f)));
-        m_renderer.Clear(ThemeTokens::kFlipBackdrop);
-        m_renderer.SetTransform(D2D1::Matrix3x2F::Scale(scale, 1.0f, D2D1::Point2F(w * 0.5f, h * 0.5f)));
-        m_renderer.FillRect({0.0f, 0.0f, w, h}, ThemeTokens::kBgCanvas);
-        RenderFace(w, h);
-        m_renderer.FillRect({0.0f, 0.0f, w, h}, HexColor(0x000000, (1.0f - scale) * 0.6f));
-        m_renderer.SetTransform(D2D1::Matrix3x2F::Identity());
+        RenderFlipFrame(w, h);
         m_hits.clear(); // nothing is clickable while the window turns
     } else {
         m_renderer.Clear(ThemeTokens::kBgCanvas);
@@ -384,7 +375,7 @@ void MainWindow::RenderFooter(float w, float h) {
         ctaText = L"Stop";
     } else if (armed) {
         ctaBg   = IsHovered("cta") ? ThemeTokens::kBgHover : ThemeTokens::kBgElevated;
-        ctaText = L"Armed — switch to target window";
+        ctaText = L"Armed - switch to target window";
     } else {
         ctaText = isCps ? L"Start Clicking" : L"Start Pressing";
     }
