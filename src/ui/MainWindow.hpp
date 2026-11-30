@@ -152,7 +152,7 @@ private:
     void  ApplyMacroChange();
     void  SetMacrosEnabled(bool enabled);
     void  UpdatePanicFallback();
-    void  OnMacroRawInput(bool isMouse, uint16_t code, bool isDown);
+    bool  OnMacroRawInput(bool isMouse, uint16_t code, bool isDown);
     void  OnMacroStateChanged();
     void  ImportMacroDialog();
     void  ImportMacroFiles(const std::vector<std::filesystem::path>& files);

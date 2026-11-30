@@ -62,15 +62,27 @@ std::wstring Ms(uint32_t ms) { return std::format(L"{} ms", ms); }
 // New lines are edited as a visible return arrow
 constexpr wchar_t kReturnArrow = L'↵';
 
-std::wstring ToField(const std::string& utf8) {
+std::wstring ToField(const std::string& utf8, bool keepTabs = false) {
     std::wstring s = Utf8ToWide(utf8);
     std::wstring out;
     out.reserve(s.size());
     for (wchar_t c : s) {
         if (c == L'\r') continue;
-        out.push_back(c == L'\n' ? kReturnArrow : (c == L'\t' ? L' ' : c));
+        if (c == L'\n') out.push_back(kReturnArrow);
+        else if (c == L'\t') out.push_back(keepTabs ? L'\t' : L' ');
+        else out.push_back(c);
     }
     return out;
+}
+
+uint8_t ModifierBitForVk(uint16_t vk) noexcept {
+    switch (vk) {
+        case VK_CONTROL: case VK_LCONTROL: case VK_RCONTROL: return macro::kModCtrl;
+        case VK_SHIFT:   case VK_LSHIFT:   case VK_RSHIFT:   return macro::kModShift;
+        case VK_MENU:    case VK_LMENU:    case VK_RMENU:    return macro::kModAlt;
+        case VK_LWIN:    case VK_RWIN:                       return macro::kModWin;
+        default: return 0;
+    }
 }
 
 std::string FromField(const std::wstring& s, size_t maxBytes, bool newlines) {
@@ -121,7 +133,7 @@ void MacroEditor::Render(HDC paintDc) {
     if (!m_tip.empty()) {
         const float tw = m_renderer.MeasureTextWidth(m_tip, TextStyle::Caption) + 16.0f;
         const float cx = (m_tipAnchor.left + m_tipAnchor.right) * 0.5f;
-        const float left = std::clamp(cx - tw * 0.5f, 6.0f, w - tw - 6.0f);
+        const float left = std::clamp(cx - tw * 0.5f, 6.0f, std::max(6.0f, w - tw - 6.0f));
         const D2D1_RECT_F rc{left, m_tipAnchor.bottom + 6.0f, left + tw, m_tipAnchor.bottom + 28.0f};
         m_renderer.FillRoundedRect(rc, 5.0f, ThemeTokens::kBgHover);
         m_renderer.DrawRoundedRect(rc, 5.0f, ThemeTokens::kHairlineStrong);
@@ -228,24 +240,28 @@ void MacroEditor::Segmented(D2D1_RECT_F rc, std::initializer_list<const wchar_t*
 }
 
 void MacroEditor::Chip(D2D1_RECT_F rc, std::wstring_view label, bool on, const char* id, std::function<void()> onClick) {
-    const bool hov = IsHovered(id);
+    const bool enabled = static_cast<bool>(onClick);
+    const bool hov = enabled && IsHovered(id);
     m_renderer.FillRoundedRect(rc, 7.0f, on ? HexColor(0x3F6FE8, 0.30f) : (hov ? ThemeTokens::kBgElevated : ThemeTokens::kBgCanvas));
     m_renderer.DrawRoundedRect(rc, 7.0f, on ? HexColor(0x3F6FE8, 0.65f) : ThemeTokens::kHairline);
-    m_renderer.DrawText(label, rc, on ? TextStyle::BodyMedium : TextStyle::Body, on ? ThemeTokens::kTextWhite : ThemeTokens::kTextSecondary,
-                        DWRITE_TEXT_ALIGNMENT_CENTER);
-    RegisterHit(rc, id, std::move(onClick));
+    const D2D1_COLOR_F fg = !enabled ? ThemeTokens::kTextMuted : (on ? ThemeTokens::kTextWhite : ThemeTokens::kTextSecondary);
+    m_renderer.DrawText(label, rc, on ? TextStyle::BodyMedium : TextStyle::Body, fg, DWRITE_TEXT_ALIGNMENT_CENTER);
+    if (enabled) RegisterHit(rc, id, std::move(onClick));
 }
 
 void MacroEditor::Field(D2D1_RECT_F rc, const char* id, const std::wstring& shown, const std::wstring& editText, FieldKind kind,
                         size_t maxChars, std::function<void(const std::wstring&)> commit, std::function<void(int)> onWheel,
                         bool newlines, const wchar_t* placeholder) {
-    if (m_pendingFocus == id && !m_edit) {
+    const bool busy = Busy();
+    if (!busy && m_pendingFocus == id && !m_edit) {
         m_pendingFocus.clear();
         BeginEdit(id, editText, kind, maxChars, newlines, commit);
     }
-    const bool editing = m_edit && m_edit->id == id;
+    const bool editing = !busy && m_edit && m_edit->id == id;
     m_renderer.FillRoundedRect(rc, 7.0f, ThemeTokens::kBgCanvas);
-    m_renderer.DrawRoundedRect(rc, 7.0f, editing ? ThemeTokens::kAccentMacro : (IsHovered(id) ? ThemeTokens::kHairlineHover : ThemeTokens::kHairline));
+    m_renderer.DrawRoundedRect(
+        rc, 7.0f,
+        editing ? ThemeTokens::kAccentMacro : (!busy && IsHovered(id) ? ThemeTokens::kHairlineHover : ThemeTokens::kHairline));
     const D2D1_RECT_F inner{rc.left + 9.0f, rc.top, rc.right - 9.0f, rc.bottom};
     const float innerW = inner.right - inner.left;
 
@@ -264,22 +280,25 @@ void MacroEditor::Field(D2D1_RECT_F rc, const char* id, const std::wstring& show
         }
         m_renderer.DrawText(e.text, {x0, rc.top, x0 + std::max(innerW, textW) + 4.0f, rc.bottom}, TextStyle::Body, ThemeTokens::kTextPrimary);
         if (!e.selectAll || e.text.empty()) {
-            const float cx = std::floor(x0 + caretX) + 0.5f;
+            const float cx = std::floor(x0 + caretX);
             m_renderer.DrawLine(cx, rc.top + 7.0f, cx, rc.bottom - 7.0f, ThemeTokens::kTextPrimary, 1.0f);
         }
         m_renderer.PopClip();
     } else if (shown.empty() && placeholder) {
         m_renderer.DrawText(placeholder, inner, TextStyle::Body, ThemeTokens::kTextMuted);
     } else {
-        m_renderer.DrawText(shown, inner, TextStyle::Body, ThemeTokens::kTextPrimary);
+        m_renderer.DrawText(shown, inner, TextStyle::Body, busy ? ThemeTokens::kTextMuted : ThemeTokens::kTextPrimary);
     }
-    RegisterHit(
-        rc, id,
-        [this, id, editText, kind, maxChars, newlines, commit]() {
-            if (m_edit && m_edit->id == id) return;
-            BeginEdit(id, editText, kind, maxChars, newlines, commit);
-        },
-        std::move(onWheel), true);
+    if (!busy) {
+        std::string fieldId(id);
+        RegisterHit(
+            rc, fieldId,
+            [this, fieldId, editText, kind, maxChars, newlines, commit]() {
+                if (m_edit && m_edit->id == fieldId) return;
+                BeginEdit(fieldId.c_str(), editText, kind, maxChars, newlines, commit);
+            },
+            std::move(onWheel), true);
+    }
 }
 
 void MacroEditor::DrawIcon(int icon, float cx, float cy, D2D1_COLOR_F c) {
@@ -363,19 +382,19 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
     y += 18.0f;
     const bool capturing = m_capture == Capture::Trigger;
     const D2D1_RECT_F capRc{x0 + pad, y, x1 - pad - 36.0f, y + 30.0f};
-    m_renderer.DrawKeycap(capRc, capturing ? L"Press a key or mouse button" : TriggerLabel(m_draft), capturing, IsHovered("trig_cap"),
-                          ThemeTokens::kAccentMacro);
+    m_renderer.DrawKeycap(capRc, capturing ? L"Press a key or mouse button" : TriggerLabel(m_draft), capturing,
+                          !busy && IsHovered("trig_cap"), ThemeTokens::kAccentMacro);
     if (!busy) {
-        RegisterHit(capRc, "trig_cap", [this, capturing]() {
-            if (capturing) CancelCapture();
+        RegisterHit(capRc, "trig_cap", [this]() {
+            if (m_capture == Capture::Trigger) CancelCapture();
             else BeginCapture(Capture::Trigger);
         });
     }
     const D2D1_RECT_F menuRc{x1 - pad - 30.0f, y, x1 - pad, y + 30.0f};
-    m_renderer.FillRoundedRect(menuRc, 6.0f, IsHovered("trig_menu") ? ThemeTokens::kBgElevated : ThemeTokens::kBgKeycap);
+    m_renderer.FillRoundedRect(menuRc, 6.0f, (!busy && IsHovered("trig_menu")) ? ThemeTokens::kBgElevated : ThemeTokens::kBgKeycap);
     m_renderer.DrawRoundedRect(menuRc, 6.0f, ThemeTokens::kHairlineStrong);
     m_renderer.DrawChevron((menuRc.left + menuRc.right) * 0.5f, (menuRc.top + menuRc.bottom) * 0.5f + 0.5f, 7.0f, false,
-                           ThemeTokens::kTextSecondary);
+                           busy ? ThemeTokens::kTextMuted : ThemeTokens::kTextSecondary);
     if (!busy) RegisterHit(menuRc, "trig_menu", [this]() { ShowTriggerMenu(); });
     y += 30.0f + 5.0f;
 
@@ -426,8 +445,9 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
     Caption(x0 + pad, y, cw, L"PLAYBACK", ThemeTokens::kTextMuted);
     y += 20.0f;
     const float fieldL = x1 - pad - 96.0f;
-    const auto row = [&](const wchar_t* label) {
-        m_renderer.DrawText(label, {x0 + pad, y, fieldL - 6.0f, y + 28.0f}, TextStyle::Body, ThemeTokens::kTextPrimary);
+    const auto row = [&](const wchar_t* label, float right = 0.0f) {
+        const float r = right > 0.0f ? right : (fieldL - 6.0f);
+        m_renderer.DrawText(label, {x0 + pad, y, r, y + 28.0f}, TextStyle::Body, ThemeTokens::kTextPrimary);
     };
     auto& opt = m_draft.options;
 
@@ -500,7 +520,7 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
                   });
               });
     } else {
-        row(L"If pressed again");
+        row(L"If pressed again", x1 - pad - 138.0f);
         Segmented({x1 - pad - 132.0f, y, x1 - pad, y + 28.0f}, {L"Ignore", L"Restart"}, static_cast<int>(opt.retrigger), "rt_",
                   [this](int i) {
                       ModifyMacro([i](macro::Macro& m) {
@@ -531,20 +551,20 @@ void MacroEditor::RenderToolbar(float x0, float x1, float y0) {
     float       x    = x0 + 12.0f;
     const bool  busy = Busy();
 
-    const D2D1_RECT_F addRc{x, y, x + 108.0f, y + 28.0f};
+    const D2D1_RECT_F addRc{x, y, x + 104.0f, y + 28.0f};
     Button(addRc, L"     Add action", "t_add", [this]() { ShowAddMenu(); }, !busy);
     m_renderer.DrawPlusIcon(addRc.left + 17.0f, (addRc.top + addRc.bottom) * 0.5f, 9.0f, busy ? ThemeTokens::kTextMuted : ThemeTokens::kTextPrimary);
-    x = addRc.right + 8.0f;
+    x = addRc.right + 6.0f;
 
     const bool rec = m_recording;
-    const D2D1_RECT_F recRc{x, y, x + (rec ? 132.0f : 92.0f), y + 28.0f};
+    const D2D1_RECT_F recRc{x, y, x + (rec ? 126.0f : 92.0f), y + 28.0f};
     Button(recRc, rec ? L"     Stop recording" : L"     Record", "t_rec",
            [this]() {
                if (m_recording) StopRecording(true);
                else StartRecording();
            },
            rec || !busy, false, rec);
-    m_renderer.FillCircle(recRc.left + 17.0f, (recRc.top + recRc.bottom) * 0.5f, 4.0f,
+    m_renderer.FillCircle(recRc.left + 16.0f, (recRc.top + recRc.bottom) * 0.5f, 4.0f,
                           rec ? ThemeTokens::kTextWhite : (busy ? ThemeTokens::kTextMuted : ThemeTokens::kDangerHover));
     if (IsHovered("t_rec")) {
         m_tip       = rec ? L"Ctrl+F10 also stops, from anywhere" : L"Records what you do in your game. Ctrl+F10 starts and stops";
@@ -552,18 +572,18 @@ void MacroEditor::RenderToolbar(float x0, float x1, float y0) {
     }
     const D2D1_RECT_F recOpt{recRc.right + 2.0f, y, recRc.right + 24.0f, y + 28.0f};
     if (!rec) {
-        if (IsHovered("t_recopt")) m_renderer.FillRoundedRect(recOpt, 6.0f, HexColor(0xFFFFFF, 0.07f));
+        if (!busy && IsHovered("t_recopt")) m_renderer.FillRoundedRect(recOpt, 6.0f, HexColor(0xFFFFFF, 0.07f));
         m_renderer.DrawChevron((recOpt.left + recOpt.right) * 0.5f, (recOpt.top + recOpt.bottom) * 0.5f + 0.5f, 7.0f, false,
-                               ThemeTokens::kTextSecondary);
-        RegisterHit(recOpt, "t_recopt", [this]() { ShowRecordMenu(); });
-        if (IsHovered("t_recopt")) {
+                               busy ? ThemeTokens::kTextMuted : ThemeTokens::kTextSecondary);
+        if (!busy) RegisterHit(recOpt, "t_recopt", [this]() { ShowRecordMenu(); });
+        if (!busy && IsHovered("t_recopt")) {
             m_tip       = L"What to record";
             m_tipAnchor = recOpt;
         }
     }
-    x = recOpt.right + 10.0f;
+    x = (rec ? recRc.right : recOpt.right) + 8.0f;
     m_renderer.DrawLine(x, y + 6.0f, x, y + 22.0f, ThemeTokens::kHairline);
-    x += 10.0f;
+    x += 8.0f;
 
     const auto top     = macro::TopLevelSelection(m_draft.actions, m_selection);
     const bool any     = !top.empty() && !busy;
@@ -571,7 +591,7 @@ void MacroEditor::RenderToolbar(float x0, float x1, float y0) {
     const bool isGroup = any && top.size() == 1 && std::holds_alternative<macro::GroupAction>(macro::ActionAt(m_draft.actions, top[0])->data);
     const auto icon = [&](const char* id, int ic, const wchar_t* tip, bool enabled, std::function<void()> fn) {
         IconButton({x, y, x + 28.0f, y + 28.0f}, id, ic, tip, std::move(fn), enabled);
-        x += 32.0f;
+        x += 30.0f;
     };
     icon("t_up", kIconUp, L"Move up (Alt+Up)", block, [this]() { ApplyEdit([&](auto& a) { return macro::MoveActions(a, m_selection, true); }, nullptr); });
     icon("t_down", kIconDown, L"Move down (Alt+Down)", block, [this]() { ApplyEdit([&](auto& a) { return macro::MoveActions(a, m_selection, false); }, nullptr); });
@@ -583,22 +603,25 @@ void MacroEditor::RenderToolbar(float x0, float x1, float y0) {
          [this]() { ApplyEdit([&](auto& a) { return macro::DuplicateActions(a, m_selection); }, L"A macro holds at most 20000 actions"); });
     icon("t_del", kIconDelete, L"Delete (Del)", any, [this]() { ApplyEdit([&](auto& a) { return macro::DeleteActions(a, m_selection); }, nullptr); });
 
-    x = x1 - 12.0f - 60.0f;
+    x = x1 - 12.0f - 58.0f;
     icon("t_undo", kIconUndo, L"Undo (Ctrl+Z)", !m_undo.empty() && !busy, [this]() { Undo(); });
     icon("t_redo", kIconRedo, L"Redo (Ctrl+Y)", !m_redo.empty() && !busy, [this]() { Redo(); });
 
-    m_renderer.DrawLine(x0 + 1.0f, y0 + kToolbarH - 0.5f, x1, y0 + kToolbarH - 0.5f, ThemeTokens::kHairlineSoft);
+    m_renderer.DrawLine(x0 + 1.0f, y0 + kToolbarH - 1.0f, x1, y0 + kToolbarH - 1.0f, ThemeTokens::kHairlineSoft);
 }
 
 // =============================================================================
 // Action list
 // =============================================================================
 void MacroEditor::RenderActionList(float x0, float x1, float y0, float y1) {
-    m_listTop  = y0 + 4.0f;
-    m_listRows = std::max(1, static_cast<int>((y1 - 4.0f - m_listTop) / kRowH));
+    m_listTop    = y0 + 4.0f;
+    m_listBottom = y1;
+    m_listRows   = std::max(1, static_cast<int>((y1 - 4.0f - m_listTop) / kRowH));
     RegisterHit({x0 + 1.0f, y0, x1, y1}, "list_bg", [this]() {
         if (Busy()) return;
         m_selection.clear();
+        m_anchor.reset();
+        m_cursor.reset();
         RequestRender();
     });
 
@@ -659,8 +682,9 @@ void MacroEditor::RenderActionList(float x0, float x1, float y0, float y1) {
         const bool group = std::holds_alternative<macro::GroupAction>(action->data);
         m_renderer.DrawText(DescribeAction(*action), {bRc.right + 10.0f, top, x1 - 14.0f, top + kRowH},
                             group ? TextStyle::BodyMedium : TextStyle::Body, note ? ThemeTokens::kTextSecondary : ThemeTokens::kTextPrimary);
-        if (!busy) {
-            RegisterHit(rc, id, [this, r]() {
+        if (!busy && top < y1) {
+            const D2D1_RECT_F hitRc{rc.left, rc.top, rc.right, std::min(rc.bottom, y1)};
+            RegisterHit(hitRc, id, [this, r]() {
                 const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
                 const bool ctrl  = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
                 SelectRow(static_cast<size_t>(r), shift, ctrl);
@@ -720,55 +744,49 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
 
     // Small factories for the common fields
     const auto msField = [&](D2D1_RECT_F rc, const char* id, uint32_t value, uint32_t maxValue, const wchar_t* zeroText,
-                             std::function<void(macro::Action&, uint32_t)> set) {
+                             std::function<uint32_t(const macro::Action&)> get,
+                             std::function<bool(macro::Action&, uint32_t)> set) {
         Field(rc, id, (value == 0 && zeroText) ? std::wstring(zeroText) : Ms(value), value == 0 && zeroText ? std::wstring() : std::to_wstring(value),
               FieldKind::Unsigned, 8,
               [this, set, maxValue](const std::wstring& t) {
                   const auto v = t.empty() ? std::optional<int64_t>(0) : ParseInt(t);
                   if (!v) return;
                   const auto ms = Clamp64<uint32_t>(*v, 0, maxValue);
-                  ModifySelected([&](macro::Action& a) {
-                      set(a, ms);
-                      return true;
-                  });
+                  ModifySelected([&](macro::Action& a) { return set(a, ms); });
               },
-              [this, set, value, maxValue](int n) {
-                  const int64_t step = value >= 1000 ? 100 : (value >= 100 ? 10 : 1);
-                  const auto ms = Clamp64<uint32_t>(static_cast<int64_t>(value) + step * n, 0, maxValue);
+              [this, get, set, maxValue](int n) {
                   ModifySelected([&](macro::Action& a) {
-                      set(a, ms);
-                      return true;
+                      const uint32_t cur  = get(a);
+                      const int64_t  step = cur >= 1000 ? 100 : (cur >= 100 ? 10 : 1);
+                      const auto     ms   = Clamp64<uint32_t>(static_cast<int64_t>(cur) + step * n, 0, maxValue);
+                      return set(a, ms);
                   });
               });
     };
-    const auto coordField = [&](D2D1_RECT_F rc, const char* id, int32_t value, std::function<void(macro::Action&, int32_t)> set) {
+    const auto coordField = [&](D2D1_RECT_F rc, const char* id, int32_t value,
+                                std::function<int32_t(const macro::Action&)> get,
+                                std::function<bool(macro::Action&, int32_t)> set) {
         Field(rc, id, std::to_wstring(value), std::to_wstring(value), FieldKind::Signed, 7,
               [this, set](const std::wstring& t) {
                   const auto v = ParseInt(t);
                   if (!v) return;
                   const auto c = Clamp64<int32_t>(*v, -macro::kMaxCoordinate, macro::kMaxCoordinate);
-                  ModifySelected([&](macro::Action& a) {
-                      set(a, c);
-                      return true;
-                  });
+                  ModifySelected([&](macro::Action& a) { return set(a, c); });
               },
-              [this, set, value](int n) {
-                  const auto c = Clamp64<int32_t>(static_cast<int64_t>(value) + n, -macro::kMaxCoordinate, macro::kMaxCoordinate);
+              [this, get, set](int n) {
                   ModifySelected([&](macro::Action& a) {
-                      set(a, c);
-                      return true;
+                      const int32_t cur = get(a);
+                      const auto    c   = Clamp64<int32_t>(static_cast<int64_t>(cur) + n, -macro::kMaxCoordinate, macro::kMaxCoordinate);
+                      return set(a, c);
                   });
               });
     };
-    const auto pressMode = [&](float px, float width, macro::PressMode mode, std::function<void(macro::Action&, macro::PressMode)> set,
+    const auto pressMode = [&](float px, float width, macro::PressMode mode, std::function<bool(macro::Action&, macro::PressMode)> set,
                                const wchar_t* first) {
         label(px, row1, L"Action");
         Segmented({px, c1, px + width, c1 + 28.0f}, {first, L"Down", L"Up"}, static_cast<int>(mode), "i_pm_",
                   [this, set](int i) {
-                      ModifySelected([&](macro::Action& a) {
-                          set(a, static_cast<macro::PressMode>(i));
-                          return true;
-                      });
+                      ModifySelected([&](macro::Action& a) { return set(a, static_cast<macro::PressMode>(i)); });
                   },
                   !busy);
     };
@@ -784,44 +802,70 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
         label(x, row1, L"Key");
         const bool capturing = m_capture == Capture::ActionKey;
         const D2D1_RECT_F keyRc{x, c1, x + 140.0f, c1 + 28.0f};
-        m_renderer.DrawKeycap(keyRc, capturing ? L"Press a key" : FormatVkName(k->vk), capturing, IsHovered("i_key"), ThemeTokens::kAccentMacro);
+        m_renderer.DrawKeycap(keyRc, capturing ? L"Press a key" : FormatVkName(k->vk), capturing, !busy && IsHovered("i_key"),
+                              ThemeTokens::kAccentMacro);
         if (!busy) {
-            RegisterHit(keyRc, "i_key", [this, capturing]() {
-                if (capturing) CancelCapture();
+            RegisterHit(keyRc, "i_key", [this]() {
+                if (m_capture == Capture::ActionKey) CancelCapture();
                 else BeginCapture(Capture::ActionKey);
             });
         }
-        pressMode(x + 152.0f, 180.0f, k->mode, [](macro::Action& a, macro::PressMode m) { std::get<macro::KeyAction>(a.data).mode = m; }, L"Press");
+        pressMode(
+            x + 152.0f, 180.0f, k->mode,
+            [](macro::Action& a, macro::PressMode m) {
+                auto* key = std::get_if<macro::KeyAction>(&a.data);
+                if (!key || key->mode == m) return false;
+                key->mode = m;
+                return true;
+            },
+            L"Press");
         if (k->mode == macro::PressMode::Press) {
             label(x + 344.0f, row1, L"Hold");
-            msField({x + 344.0f, c1, x + 444.0f, c1 + 28.0f}, "i_hold", k->holdMs, macro::kMaxHoldMs, L"No hold",
-                    [](macro::Action& a, uint32_t v) { std::get<macro::KeyAction>(a.data).holdMs = v; });
+            msField(
+                {x + 344.0f, c1, x + 444.0f, c1 + 28.0f}, "i_hold", k->holdMs, macro::kMaxHoldMs, L"No hold",
+                [](const macro::Action& a) {
+                    const auto* key = std::get_if<macro::KeyAction>(&a.data);
+                    return key ? key->holdMs : 0u;
+                },
+                [](macro::Action& a, uint32_t v) {
+                    auto* key = std::get_if<macro::KeyAction>(&a.data);
+                    if (!key || key->holdMs == v) return false;
+                    key->holdMs = v;
+                    return true;
+                });
         }
         label(x, row2, L"Together with");
         const wchar_t* mods[] = {L"Ctrl", L"Shift", L"Alt", L"Win"};
+        const uint8_t selfMod = ModifierBitForVk(k->vk);
         for (int i = 0; i < 4; ++i) {
             const uint8_t bit = static_cast<uint8_t>(1u << i);
+            const bool isSelf = (bit == selfMod);
             const std::string id = "i_mod_" + std::to_string(i);
-            Chip({x + static_cast<float>(i) * 58.0f, c2, x + static_cast<float>(i) * 58.0f + 52.0f, c2 + 28.0f}, mods[i],
-                 (k->modifiers & bit) != 0, id.c_str(), [this, bit]() {
+            const bool on = !isSelf && (k->modifiers & bit) != 0;
+            Chip({x + static_cast<float>(i) * 58.0f, c2, x + static_cast<float>(i) * 58.0f + 52.0f, c2 + 28.0f}, mods[i], on, id.c_str(),
+                 (busy || isSelf) ? std::function<void()>{} : std::function<void()>{[this, bit]() {
                      if (Busy()) return;
                      ModifySelected([bit](macro::Action& a) {
-                         auto& key = std::get<macro::KeyAction>(a.data);
-                         key.modifiers = static_cast<uint8_t>(key.modifiers ^ bit);
+                         auto* key = std::get_if<macro::KeyAction>(&a.data);
+                         if (!key || bit == ModifierBitForVk(key->vk)) return false;
+                         key->modifiers = static_cast<uint8_t>(key->modifiers ^ bit);
                          return true;
                      });
-                 });
+                 }});
         }
         const D2D1_RECT_F sw{x + 250.0f, c2 + 5.0f, x + 282.0f, c2 + 23.0f};
-        m_renderer.DrawSwitch(sw, k->scanCode ? 1.0f : 0.0f, ThemeTokens::kAccentMacro, IsHovered("i_scan"));
-        RegisterHit({sw.left, c2, x + 520.0f, c2 + 28.0f}, "i_scan", [this]() {
-            if (Busy()) return;
-            ModifySelected([](macro::Action& a) {
-                auto& key = std::get<macro::KeyAction>(a.data);
-                key.scanCode = !key.scanCode;
-                return true;
+        m_renderer.DrawSwitch(sw, k->scanCode ? 1.0f : 0.0f, ThemeTokens::kAccentMacro, !busy && IsHovered("i_scan"));
+        if (!busy) {
+            RegisterHit({sw.left, c2, x + 520.0f, c2 + 28.0f}, "i_scan", [this]() {
+                if (Busy()) return;
+                ModifySelected([](macro::Action& a) {
+                    auto* key = std::get_if<macro::KeyAction>(&a.data);
+                    if (!key) return false;
+                    key->scanCode = !key->scanCode;
+                    return true;
+                });
             });
-        });
+        }
         m_renderer.DrawText(L"Send as scan code, reaches most games", {sw.right + 10.0f, c2, x1 - pad, c2 + 28.0f}, TextStyle::Body,
                             ThemeTokens::kTextSecondary);
     } else if (auto* b = std::get_if<macro::MouseButtonAction>(&action->data)) {
@@ -829,43 +873,87 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
         Segmented({x, c1, x + 220.0f, c1 + 28.0f}, {L"Left", L"Right", L"Mid", L"M4", L"M5"}, static_cast<int>(b->button), "i_btn_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
-                          std::get<macro::MouseButtonAction>(a.data).button = static_cast<macro::MouseButtonId>(i);
+                          auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                          const auto next = static_cast<macro::MouseButtonId>(i);
+                          if (!btn || btn->button == next) return false;
+                          btn->button = next;
                           return true;
                       });
                   },
                   !busy);
-        pressMode(x + 232.0f, 150.0f, b->mode, [](macro::Action& a, macro::PressMode m) { std::get<macro::MouseButtonAction>(a.data).mode = m; },
-                  L"Click");
+        pressMode(
+            x + 232.0f, 150.0f, b->mode,
+            [](macro::Action& a, macro::PressMode m) {
+                auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                if (!btn || btn->mode == m) return false;
+                btn->mode = m;
+                return true;
+            },
+            L"Click");
         if (b->mode == macro::PressMode::Press) {
             label(x + 394.0f, row1, L"Hold");
-            msField({x + 394.0f, c1, x + 484.0f, c1 + 28.0f}, "i_hold", b->holdMs, macro::kMaxHoldMs, L"No hold",
-                    [](macro::Action& a, uint32_t v) { std::get<macro::MouseButtonAction>(a.data).holdMs = v; });
+            msField(
+                {x + 394.0f, c1, x + 484.0f, c1 + 28.0f}, "i_hold", b->holdMs, macro::kMaxHoldMs, L"No hold",
+                [](const macro::Action& a) {
+                    const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    return btn ? btn->holdMs : 0u;
+                },
+                [](macro::Action& a, uint32_t v) {
+                    auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    if (!btn || btn->holdMs == v) return false;
+                    btn->holdMs = v;
+                    return true;
+                });
         }
         label(x, row2, L"Where");
         Segmented({x, c2, x + 220.0f, c2 + 28.0f}, {L"Cursor", L"Screen", L"Offset"}, static_cast<int>(b->move), "i_mv_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
-                          auto& btn = std::get<macro::MouseButtonAction>(a.data);
+                          auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                          if (!btn) return false;
                           const auto next = static_cast<macro::MoveMode>(i);
-                          if (next == macro::MoveMode::Absolute && btn.move != macro::MoveMode::Absolute) {
+                          if (btn->move == next) return false;
+                          if (next == macro::MoveMode::Absolute) {
                               POINT pt{};
                               GetCursorPos(&pt);
-                              btn.x = pt.x;
-                              btn.y = pt.y;
-                          } else if (next == macro::MoveMode::Relative && btn.move != macro::MoveMode::Relative) {
-                              btn.x = 0;
-                              btn.y = 0;
+                              btn->x = pt.x;
+                              btn->y = pt.y;
+                          } else if (next == macro::MoveMode::Relative) {
+                              btn->x = 0;
+                              btn->y = 0;
                           }
-                          btn.move = next;
+                          btn->move = next;
                           return true;
                       });
                   },
                   !busy);
         if (b->move != macro::MoveMode::None) {
             label(x + 232.0f, row2, L"X");
-            coordField({x + 232.0f, c2, x + 312.0f, c2 + 28.0f}, "i_x", b->x, [](macro::Action& a, int32_t v) { std::get<macro::MouseButtonAction>(a.data).x = v; });
+            coordField(
+                {x + 232.0f, c2, x + 312.0f, c2 + 28.0f}, "i_x", b->x,
+                [](const macro::Action& a) {
+                    const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    return btn ? btn->x : 0;
+                },
+                [](macro::Action& a, int32_t v) {
+                    auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    if (!btn || btn->x == v) return false;
+                    btn->x = v;
+                    return true;
+                });
             label(x + 320.0f, row2, L"Y");
-            coordField({x + 320.0f, c2, x + 400.0f, c2 + 28.0f}, "i_y", b->y, [](macro::Action& a, int32_t v) { std::get<macro::MouseButtonAction>(a.data).y = v; });
+            coordField(
+                {x + 320.0f, c2, x + 400.0f, c2 + 28.0f}, "i_y", b->y,
+                [](const macro::Action& a) {
+                    const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    return btn ? btn->y : 0;
+                },
+                [](macro::Action& a, int32_t v) {
+                    auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    if (!btn || btn->y == v) return false;
+                    btn->y = v;
+                    return true;
+                });
             if (b->move == macro::MoveMode::Absolute) pickButton({x + 410.0f, c2, x + 484.0f, c2 + 28.0f});
         } else {
             m_renderer.DrawText(L"Clicks wherever the cursor is", {x + 232.0f, c2, x1 - pad, c2 + 28.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
@@ -876,31 +964,64 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
         Segmented({x, c1, x + 160.0f, c1 + 28.0f}, {L"Screen", L"Offset"}, sel, "i_mv2_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
-                          auto& m = std::get<macro::MouseMoveAction>(a.data);
+                          auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                          if (!m) return false;
                           const auto next = i == 1 ? macro::MoveMode::Relative : macro::MoveMode::Absolute;
-                          if (next == m.mode) return false;
+                          if (next == m->mode) return false;
                           if (next == macro::MoveMode::Relative) {
-                              m.x = 0;
-                              m.y = 0;
+                              m->x = 0;
+                              m->y = 0;
                           } else {
                               POINT pt{};
                               GetCursorPos(&pt);
-                              m.x = pt.x;
-                              m.y = pt.y;
+                              m->x = pt.x;
+                              m->y = pt.y;
                           }
-                          m.mode = next;
+                          m->mode = next;
                           return true;
                       });
                   },
                   !busy);
         label(x + 172.0f, row1, mv->mode == macro::MoveMode::Relative ? L"X by" : L"X");
-        coordField({x + 172.0f, c1, x + 252.0f, c1 + 28.0f}, "i_x", mv->x, [](macro::Action& a, int32_t v) { std::get<macro::MouseMoveAction>(a.data).x = v; });
+        coordField(
+            {x + 172.0f, c1, x + 252.0f, c1 + 28.0f}, "i_x", mv->x,
+            [](const macro::Action& a) {
+                const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                return m ? m->x : 0;
+            },
+            [](macro::Action& a, int32_t v) {
+                auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                if (!m || m->x == v) return false;
+                m->x = v;
+                return true;
+            });
         label(x + 260.0f, row1, mv->mode == macro::MoveMode::Relative ? L"Y by" : L"Y");
-        coordField({x + 260.0f, c1, x + 340.0f, c1 + 28.0f}, "i_y", mv->y, [](macro::Action& a, int32_t v) { std::get<macro::MouseMoveAction>(a.data).y = v; });
+        coordField(
+            {x + 260.0f, c1, x + 340.0f, c1 + 28.0f}, "i_y", mv->y,
+            [](const macro::Action& a) {
+                const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                return m ? m->y : 0;
+            },
+            [](macro::Action& a, int32_t v) {
+                auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                if (!m || m->y == v) return false;
+                m->y = v;
+                return true;
+            });
         if (mv->mode != macro::MoveMode::Relative) pickButton({x + 350.0f, c1, x + 424.0f, c1 + 28.0f});
         label(x, row2, L"Glide");
-        msField({x, c2, x + 110.0f, c2 + 28.0f}, "i_glide", mv->durationMs, macro::kMaxMoveDurationMs, L"Jump",
-                [](macro::Action& a, uint32_t v) { std::get<macro::MouseMoveAction>(a.data).durationMs = v; });
+        msField(
+            {x, c2, x + 110.0f, c2 + 28.0f}, "i_glide", mv->durationMs, macro::kMaxMoveDurationMs, L"Jump",
+            [](const macro::Action& a) {
+                const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                return m ? m->durationMs : 0u;
+            },
+            [](macro::Action& a, uint32_t v) {
+                auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                if (!m || m->durationMs == v) return false;
+                m->durationMs = v;
+                return true;
+            });
         m_renderer.DrawText(L"Glide moves in small steps over this time instead of jumping", {x + 122.0f, c2, x1 - pad, c2 + 28.0f},
                             TextStyle::Body, ThemeTokens::kTextSecondary);
     } else if (auto* wh = std::get_if<macro::MouseWheelAction>(&action->data)) {
@@ -909,10 +1030,14 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
         Segmented({x, c1, x + 230.0f, c1 + 28.0f}, {L"Up", L"Down", L"Left", L"Right"}, dir, "i_wd_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
-                          auto& w = std::get<macro::MouseWheelAction>(a.data);
-                          const int32_t mag = std::max<int32_t>(120, std::abs(w.delta));
-                          w.horizontal = i >= 2;
-                          w.delta      = (i == 0 || i == 3) ? mag : -mag;
+                          auto* w = std::get_if<macro::MouseWheelAction>(&a.data);
+                          if (!w) return false;
+                          const int32_t mag       = std::max<int32_t>(120, std::abs(w->delta));
+                          const bool    nextHoriz = i >= 2;
+                          const int32_t nextDelta = (i == 0 || i == 3) ? mag : -mag;
+                          if (w->horizontal == nextHoriz && w->delta == nextDelta) return false;
+                          w->horizontal = nextHoriz;
+                          w->delta      = nextDelta;
                           return true;
                       });
                   },
@@ -922,10 +1047,11 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
         const auto setNotches = [this](int64_t n) {
             const int32_t v = static_cast<int32_t>(std::clamp<int64_t>(n, 1, macro::kMaxWheelDelta / 120));
             ModifySelected([v](macro::Action& a) {
-                auto& w = std::get<macro::MouseWheelAction>(a.data);
-                const int32_t next = (w.delta >= 0 ? 1 : -1) * v * 120;
-                if (next == w.delta) return false;
-                w.delta = next;
+                auto* w = std::get_if<macro::MouseWheelAction>(&a.data);
+                if (!w) return false;
+                const int32_t next = (w->delta >= 0 ? 1 : -1) * v * 120;
+                if (next == w->delta) return false;
+                w->delta = next;
                 return true;
             });
         };
@@ -933,18 +1059,29 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
               [setNotches](const std::wstring& t) {
                   if (const auto v = ParseInt(t)) setNotches(*v);
               },
-              [setNotches, notches](int n) { setNotches(notches + n); });
+              [this](int n) {
+                  ModifySelected([n](macro::Action& a) {
+                      auto* w = std::get_if<macro::MouseWheelAction>(&a.data);
+                      if (!w) return false;
+                      const int64_t cur         = std::max<int32_t>(1, std::abs(w->delta) / 120);
+                      const int32_t nextNotches = static_cast<int32_t>(std::clamp<int64_t>(cur + n, 1, macro::kMaxWheelDelta / 120));
+                      const int32_t next        = (w->delta >= 0 ? 1 : -1) * nextNotches * 120;
+                      if (next == w->delta) return false;
+                      w->delta = next;
+                      return true;
+                  });
+              });
         m_renderer.DrawText(L"One notch is one click of the wheel", {x, c2, x1 - pad, c2 + 28.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
     } else if (auto* t = std::get_if<macro::TextAction>(&action->data)) {
         label(x, row1, L"Text");
-        const std::wstring text = ToField(t->text);
-        Field({x, c1, x + cw, c1 + 28.0f}, "i_text", text, text, FieldKind::Text, macro::kMaxTextBytes / 2,
+        const std::wstring text = ToField(t->text, true);
+        Field({x, c1, x + cw, c1 + 28.0f}, "i_text", text, text, FieldKind::Text, macro::kMaxTextBytes,
               [this](const std::wstring& s) {
                   const std::string v = FromField(s, macro::kMaxTextBytes, true);
                   ModifySelected([&](macro::Action& a) {
-                      auto& ta = std::get<macro::TextAction>(a.data);
-                      if (ta.text == v) return false;
-                      ta.text = v;
+                      auto* ta = std::get_if<macro::TextAction>(&a.data);
+                      if (!ta || ta->text == v) return false;
+                      ta->text = v;
                       return true;
                   });
               },
@@ -957,45 +1094,68 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
         Segmented({x, c1, x + 160.0f, c1 + 28.0f}, {L"Fixed", L"Random"}, random ? 1 : 0, "i_wm_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
-                          auto& wa = std::get<macro::WaitAction>(a.data);
+                          auto* wa = std::get_if<macro::WaitAction>(&a.data);
+                          if (!wa) return false;
                           if (i == 0) {
-                              if (wa.maxMs == wa.minMs) return false;
-                              wa.maxMs = wa.minMs;
+                              if (wa->maxMs == wa->minMs) return false;
+                              wa->maxMs = wa->minMs;
                           } else {
-                              if (wa.maxMs > wa.minMs) return false;
-                              wa.maxMs = std::min(macro::kMaxWaitMs, std::max(wa.minMs * 2, wa.minMs + 50));
+                              if (wa->maxMs > wa->minMs) return false;
+                              wa->maxMs = std::min(macro::kMaxWaitMs, std::max(wa->minMs * 2, wa->minMs + 50));
+                              if (wa->maxMs <= wa->minMs && wa->minMs > 0) wa->minMs = wa->maxMs - 1;
                           }
                           return true;
                       });
                   },
                   !busy);
         label(x + 172.0f, row1, random ? L"From" : L"Time");
-        msField({x + 172.0f, c1, x + 282.0f, c1 + 28.0f}, "i_wait", w->minMs, macro::kMaxWaitMs, nullptr, [random](macro::Action& a, uint32_t v) {
-            auto& wa = std::get<macro::WaitAction>(a.data);
-            wa.minMs = v;
-            if (!random) wa.maxMs = v;
-            else if (wa.maxMs <= v) wa.maxMs = std::min(macro::kMaxWaitMs, v + 1);
-        });
+        msField(
+            {x + 172.0f, c1, x + 282.0f, c1 + 28.0f}, "i_wait", w->minMs, macro::kMaxWaitMs, nullptr,
+            [](const macro::Action& a) {
+                const auto* wa = std::get_if<macro::WaitAction>(&a.data);
+                return wa ? wa->minMs : 0u;
+            },
+            [](macro::Action& a, uint32_t v) {
+                auto* wa = std::get_if<macro::WaitAction>(&a.data);
+                if (!wa) return false;
+                const bool isRand = wa->maxMs > wa->minMs;
+                const uint32_t nextMin = isRand ? std::min(v, macro::kMaxWaitMs - 1) : v;
+                const uint32_t nextMax = !isRand ? nextMin : std::max(wa->maxMs, nextMin + 1);
+                if (wa->minMs == nextMin && wa->maxMs == nextMax) return false;
+                wa->minMs = nextMin;
+                wa->maxMs = nextMax;
+                return true;
+            });
         if (random) {
             label(x + 294.0f, row1, L"To");
-            msField({x + 294.0f, c1, x + 404.0f, c1 + 28.0f}, "i_wait2", w->maxMs, macro::kMaxWaitMs, nullptr, [](macro::Action& a, uint32_t v) {
-                auto& wa = std::get<macro::WaitAction>(a.data);
-                wa.maxMs = std::max(v, wa.minMs);
-            });
+            msField(
+                {x + 294.0f, c1, x + 404.0f, c1 + 28.0f}, "i_wait2", w->maxMs, macro::kMaxWaitMs, nullptr,
+                [](const macro::Action& a) {
+                    const auto* wa = std::get_if<macro::WaitAction>(&a.data);
+                    return wa ? wa->maxMs : 0u;
+                },
+                [](macro::Action& a, uint32_t v) {
+                    auto* wa = std::get_if<macro::WaitAction>(&a.data);
+                    if (!wa) return false;
+                    const uint32_t nextMax = std::max(v, std::min(macro::kMaxWaitMs, wa->minMs + 1));
+                    if (wa->maxMs == nextMax) return false;
+                    wa->maxMs = nextMax;
+                    return true;
+                });
         }
         m_renderer.DrawText(random ? L"Each run waits a different time in this range, which looks more human"
                                    : L"1000 ms is one second. Speed in the macro settings scales every wait",
                             {x, c2, x1 - pad, c2 + 28.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
     } else if (auto* c = std::get_if<macro::CommentAction>(&action->data)) {
         label(x, row1, L"Note");
-        const std::wstring text = ToField(c->text);
-        Field({x, c1, x + cw, c1 + 28.0f}, "i_text", text, text, FieldKind::Text, macro::kMaxCommentBytes / 2,
+        const std::wstring text = ToField(c->text, false);
+        Field({x, c1, x + cw, c1 + 28.0f}, "i_text", text, text, FieldKind::Text, macro::kMaxCommentBytes,
               [this](const std::wstring& s) {
                   const std::string v = FromField(s, macro::kMaxCommentBytes, false);
                   ModifySelected([&](macro::Action& a) {
-                      auto& ca = std::get<macro::CommentAction>(a.data);
-                      if (ca.text == v) return false;
-                      ca.text = v;
+                      auto* ca = std::get_if<macro::CommentAction>(&a.data);
+                      if (!ca || ca->text == v) return false;
+                      ca->text = v;
                       return true;
                   });
               },
@@ -1007,13 +1167,14 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
         Segmented({x, c1, x + 210.0f, c1 + 28.0f}, {L"Times", L"Until stopped"}, g->repeat == 0 ? 1 : 0, "i_gm_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
-                          auto& ga = std::get<macro::GroupAction>(a.data);
+                          auto* ga = std::get_if<macro::GroupAction>(&a.data);
+                          if (!ga) return false;
                           if (i == 1) {
-                              if (ga.repeat == 0) return false;
-                              ga.repeat = 0;
+                              if (ga->repeat == 0) return false;
+                              ga->repeat = 0;
                           } else {
-                              if (ga.repeat > 0) return false;
-                              ga.repeat = 2;
+                              if (ga->repeat > 0) return false;
+                              ga->repeat = 2;
                           }
                           return true;
                       });
@@ -1028,18 +1189,19 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
                       if (!v) return;
                       const auto n = Clamp64<uint32_t>(*v, 1, macro::kMaxRepeat);
                       ModifySelected([n](macro::Action& a) {
-                          auto& ga = std::get<macro::GroupAction>(a.data);
-                          if (ga.repeat == n) return false;
-                          ga.repeat = n;
+                          auto* ga = std::get_if<macro::GroupAction>(&a.data);
+                          if (!ga || ga->repeat == n) return false;
+                          ga->repeat = n;
                           return true;
                       });
                   },
-                  [this, rep](int n) {
-                      const auto next = Clamp64<uint32_t>(static_cast<int64_t>(rep) + n, 1, macro::kMaxRepeat);
-                      ModifySelected([next](macro::Action& a) {
-                          auto& ga = std::get<macro::GroupAction>(a.data);
-                          if (ga.repeat == next) return false;
-                          ga.repeat = next;
+                  [this](int n) {
+                      ModifySelected([n](macro::Action& a) {
+                          auto* ga = std::get_if<macro::GroupAction>(&a.data);
+                          if (!ga) return false;
+                          const auto next = Clamp64<uint32_t>(static_cast<int64_t>(ga->repeat) + n, 1, macro::kMaxRepeat);
+                          if (ga->repeat == next) return false;
+                          ga->repeat = next;
                           return true;
                       });
                   });
@@ -1085,7 +1247,7 @@ void MacroEditor::RenderFooter(float w, float h) {
     const D2D1_RECT_F testRc{cancelRc.left - 8.0f - 120.0f, by, cancelRc.left - 8.0f, by + 32.0f};
     const bool busy = Busy();
     const std::wstring testLabel = running ? L"Stop test" : (m_countdown > 0 ? L"Cancel test" : L"Test run");
-    Button(testRc, testLabel, "test_btn", [this]() { ToggleTest(); }, !m_recording, false, running || m_countdown > 0);
+    Button(testRc, testLabel, "test_btn", [this]() { ToggleTest(); }, !m_recording && !m_picking, false, running || m_countdown > 0);
     if (IsHovered("test_btn") && !running && m_countdown == 0) {
         m_tip       = L"Plays the macro once after 3 seconds. Esc stops it";
         m_tipAnchor = {testRc.left, testRc.top - 64.0f, testRc.right, testRc.top - 34.0f};

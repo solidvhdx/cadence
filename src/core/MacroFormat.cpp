@@ -319,7 +319,8 @@ std::optional<MacroFileError> ParseActions(const JsonValue* v, int depth, size_t
     if (!v) return std::nullopt;
     if (!v->IsArray()) return MacroFileError::ParseFailed;
     const auto& arr = v->AsArray();
-    out.reserve(std::min(arr.size(), kMaxActionsPerMacro));
+    const size_t remaining = count < kMaxActionsPerMacro ? (kMaxActionsPerMacro - count) : 0;
+    out.reserve(std::min(arr.size(), remaining));
     for (const auto& item : arr) {
         if (++count > kMaxActionsPerMacro) return MacroFileError::LimitExceeded;
         if (!item.IsObject()) return MacroFileError::ParseFailed;
@@ -409,12 +410,13 @@ std::string SerializeProject(const MacroProject& project) {
     for (size_t i = 0; i < project.macros.size(); ++i) {
         const Macro& m = project.macros[i];
         const auto& o  = m.options;
+        const double safeSpeed = std::isfinite(o.speed) ? std::clamp(o.speed, kMinSpeed, kMaxSpeed) : 1.0;
         out += std::format("\n    {{\n      \"id\": {},\n      \"name\": {},\n      \"enabled\": {},\n      \"source\": {},\n"
                            "      \"trigger\": {},\n"
                            "      \"options\": {{\"speed\":{},\"inputsPerSecond\":{},\"maxRuns\":{},\"retrigger\":{}}},\n"
                            "      \"actions\": [",
                            JsonQuote(m.id), JsonQuote(m.name), m.enabled, JsonQuote(m.source), TriggerJson(m.trigger),
-                           o.speed, o.inputsPerSecond, o.maxRuns, JsonQuote(EnumName(o.retrigger, kRetriggerNames)));
+                           safeSpeed, o.inputsPerSecond, o.maxRuns, JsonQuote(EnumName(o.retrigger, kRetriggerNames)));
         AppendActions(out, m.actions, 4);
         out += "]\n    }";
         if (i + 1 < project.macros.size()) out += ",";

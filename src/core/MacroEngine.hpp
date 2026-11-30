@@ -70,6 +70,9 @@ public:
     // A physical key or mouse transition, auto-repeat already removed
     void OnInput(const InputEvent& event);
 
+    // Clears modifier keys the OS reports as no longer held (heals dropped KEY_UP across UAC / Lock-Screen)
+    void SyncHeldModifiers(uint8_t actualHeldMods) noexcept;
+
     // Manual run, independent of triggers and of Enabled (loops 0 = until stopped)
     void Start(std::string_view id, uint64_t loops);
     void Stop(std::string_view id);

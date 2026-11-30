@@ -208,7 +208,7 @@ void MainWindow::HandleKeyDown(WPARAM vk) {
             m_macroScroll = 0;
         } else if (vk == VK_BACK && !m_macroSearch.empty()) {
             m_macroSearch.pop_back();
-            if (!m_macroSearch.empty() && IS_LOW_SURROGATE(m_macroSearch.back())) m_macroSearch.pop_back();
+            if (!m_macroSearch.empty() && IS_HIGH_SURROGATE(m_macroSearch.back())) m_macroSearch.pop_back();
             m_macroScroll = 0;
         }
         RequestRender();

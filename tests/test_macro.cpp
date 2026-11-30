@@ -10,6 +10,7 @@
 #include "core/MacroRunner.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <chrono>
 #include <condition_variable>
@@ -481,6 +482,15 @@ CADENCE_TEST(MacroImportAmc) {
     const auto* wait = std::get_if<WaitAction>(&m.actions[2].data);
     CADENCE_CHECK(wait && wait->minMs == 10, "Delay");
     CADENCE_CHECK(HasNote(*r, ImportNoteKind::Dropped, "Skipped 2 AMC line(s)"), "Lines Cadence does not understand are reported");
+
+    // Pathological unclosed '<' tags must be stripped in linear time, never O(N^2)
+    std::string unclosed(100'000, '<');
+    unclosed += "\nLeftDown 1\n";
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto pathological = ImportMacros(unclosed, "stress");
+    const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    CADENCE_REQUIRE(pathological.has_value() && pathological->project.macros.size() == 1, "AMC with many unclosed '<' still imports");
+    CADENCE_CHECK(pathological->project.macros[0].actions.size() == 1 && elapsedMs < 2000, "StripTagsLower stays linear on unclosed '<'");
 }
 
 // ---------------------------------------------------------------------------
@@ -718,15 +728,25 @@ public:
     bool Button(MouseButtonId, bool) override { return true; }
     bool Wheel(int32_t, bool) override { return true; }
     bool Key(uint16_t vk, bool down, bool) override {
+        if (vk < m_heldKeys.size()) m_heldKeys[vk] = down;
         m_log.Add(std::format("key {} {}", vk, down ? "down" : "up"));
         return true;
     }
     bool Char(char32_t) override { return true; }
     std::optional<ScreenPoint> CursorPos() override { return std::nullopt; }
-    void ReleaseAll() override { m_log.Add("release-all"); }
+    void ReleaseAll() override {
+        for (size_t vk = 0; vk < m_heldKeys.size(); ++vk) {
+            if (m_heldKeys[vk]) {
+                m_heldKeys[vk] = false;
+                m_log.Add(std::format("key {} up", vk));
+            }
+        }
+        m_log.Add("release-all");
+    }
 
 private:
-    SharedLog& m_log;
+    SharedLog&            m_log;
+    std::array<bool, 256> m_heldKeys{};
 };
 
 template <typename Pred>
@@ -780,10 +800,18 @@ CADENCE_TEST(MacroEngineTriggers) {
     CADENCE_CHECK(WaitFor([&] { return log.Count("key 66 up") == 1 && !engine.IsRunning("press"); }), "Plain H runs the On-press macro once");
     CADENCE_CHECK(!engine.IsRunning("toggle"), "Ctrl+H macro not started by plain H");
 
+    // Stale modifier dropped during UAC/lock screen is healed by SyncHeldModifiers
+    engine.OnInput(KeyEv(0x11, true));
+    engine.SyncHeldModifiers(0);
+    engine.OnInput(KeyEv('H', true));
+    engine.OnInput(KeyEv('H', false));
+    CADENCE_CHECK(WaitFor([&] { return log.Count("key 66 up") == 2 && !engine.IsRunning("press"); }), "SyncHeldModifiers clears stale Ctrl");
+    CADENCE_CHECK(!engine.IsRunning("toggle"), "Cleared Ctrl no longer misfires Ctrl+H");
+
     engine.OnInput(KeyEv(0x11, true));
     engine.OnInput(KeyEv('H', true));
     CADENCE_CHECK(WaitFor([&] { return log.Count("key 65 down") >= 3; }), "Ctrl+H starts the toggle macro and it loops");
-    CADENCE_CHECK(log.Count("key 66 down") == 1, "With Ctrl held only the Ctrl+H macro fires");
+    CADENCE_CHECK(log.Count("key 66 down") == 2, "With Ctrl held only the Ctrl+H macro fires");
     engine.OnInput(KeyEv('H', false));
     engine.OnInput(KeyEv(0x11, false));
     CADENCE_CHECK(engine.IsRunning("toggle") && engine.RunningCount() == 1, "Toggle keeps running after the keys are released");
@@ -817,7 +845,7 @@ CADENCE_TEST(MacroEngineTriggers) {
     engine.OnInput(KeyEv('R', true));
     engine.OnInput(KeyEv('R', false));
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    CADENCE_CHECK(log.Count("key 66 down") == 1 && log.Count("key 68 down") == 1, "Suspended input starts nothing");
+    CADENCE_CHECK(log.Count("key 66 down") == 2 && log.Count("key 68 down") == 1, "Suspended input starts nothing");
     engine.SetInputSuspended(false);
     engine.OnInput(KeyEv('R', true));
     engine.SetInputSuspended(true);

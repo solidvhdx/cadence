@@ -97,6 +97,7 @@ bool CharAllowed(wchar_t ch, int kind, const std::wstring& text, size_t caret) n
 MacroEditor::MacroEditor(MacroEditorHost host) : m_host(std::move(host)) {}
 
 MacroEditor::~MacroEditor() {
+    CancelPick();
     StopTest();
     if (m_hwnd) {
         HWND hwnd = m_hwnd;
@@ -119,26 +120,35 @@ bool MacroEditor::Open(HINSTANCE instance, HICON bigIcon, HICON smallIcon, const
     wc.lpszClassName = kEditorClass;
     if (!RegisterClassExW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) return false;
 
+    // Position on the cursor's monitor first so GetDpiForWindow returns the target monitor's DPI
+    POINT cursor{};
+    GetCursorPos(&cursor);
+    RECT work{};
+    MONITORINFO mi{};
+    mi.cbSize = sizeof(mi);
+    if (GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi)) {
+        work = mi.rcWork;
+    } else {
+        SystemParametersInfoW(SPI_GETWORKAREA, 0, &work, 0);
+    }
+
     m_hwnd = CreateWindowExW(WS_EX_APPWINDOW | (topmost ? WS_EX_TOPMOST : 0), kEditorClass, L"Cadence macro editor",
-                             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU, 0, 0,
+                             WS_POPUP | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU, work.left, work.top,
                              static_cast<int>(kDefaultW), static_cast<int>(kDefaultH), nullptr, nullptr, instance, this);
     if (!m_hwnd) return false;
 
-    m_dpi = static_cast<float>(GetDpiForWindow(m_hwnd));
+    const UINT winDpi = GetDpiForWindow(m_hwnd);
+    m_dpi = winDpi > 0 ? static_cast<float>(winDpi) : 96.0f;
     const DWORD corner = DWMWCP_ROUND;
     DwmSetWindowAttribute(m_hwnd, DWMWA_WINDOW_CORNER_PREFERENCE, &corner, sizeof(corner));
     const COLORREF border = RGB(36, 36, 44);
     DwmSetWindowAttribute(m_hwnd, DWMWA_BORDER_COLOR, &border, sizeof(border));
 
-    // Centred on the screen with the mouse, never larger than it
-    POINT cursor{};
-    GetCursorPos(&cursor);
-    MONITORINFO mi{};
-    mi.cbSize = sizeof(mi);
-    GetMonitorInfoW(MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST), &mi);
-    const RECT work = mi.rcWork;
-    const int  w    = std::min(DipToPx(kDefaultW), static_cast<int>(work.right - work.left) - 32);
-    const int  h    = std::min(DipToPx(kDefaultH), static_cast<int>(work.bottom - work.top) - 32);
+    // Centred on the target monitor's work area at its actual DPI, never larger than it
+    const int availW = std::max(320, static_cast<int>(work.right - work.left) - 32);
+    const int availH = std::max(240, static_cast<int>(work.bottom - work.top) - 32);
+    const int w      = std::min(DipToPx(kDefaultW), availW);
+    const int h      = std::min(DipToPx(kDefaultH), availH);
     SetWindowPos(m_hwnd, nullptr, work.left + (work.right - work.left - w) / 2, work.top + (work.bottom - work.top - h) / 2, w, h,
                  SWP_NOZORDER | SWP_NOACTIVATE);
 
@@ -158,13 +168,16 @@ bool MacroEditor::Open(HINSTANCE instance, HICON bigIcon, HICON smallIcon, const
 }
 
 void MacroEditor::Load(const macro::Macro& macro, bool isNew) {
+    CancelPick();
     CancelEdit();
     CancelCapture();
-    m_draft  = macro;
-    m_isNew  = isNew;
-    m_dirty  = false;
+    m_draft          = macro;
+    m_isNew          = isNew;
+    m_dirty          = false;
     m_undo.clear();
     m_redo.clear();
+    m_savedUndoIndex = 0;
+    m_savedReachable = true;
     m_selection.clear();
     m_anchor.reset();
     m_cursor.reset();
@@ -205,17 +218,20 @@ bool MacroEditor::RequestClose() {
     if (m_dirty) {
         const std::wstring name = m_draft.name.empty() ? std::wstring(L"this macro") : L"\"" + Utf8ToWide(m_draft.name) + L"\"";
         const std::wstring question = L"Save the changes to " + name + L"?";
+        const std::weak_ptr<bool> alive = m_alive;
         m_dialogOpen = true;
         const int answer = MessageBoxW(m_hwnd, question.c_str(), L"Macro editor", MB_YESNOCANCEL | MB_ICONQUESTION);
+        if (alive.expired() || !m_hwnd) return true; // MainWindow closed us while the modal dialog was up
         m_dialogOpen = false;
         if (answer == IDCANCEL) return false;
         if (answer == IDYES && !Save(false)) return false;
     }
-    DestroyWindow(m_hwnd);
+    if (m_hwnd) DestroyWindow(m_hwnd);
     return true;
 }
 
 bool MacroEditor::Save(bool close) {
+    if (Busy()) return false;
     CommitEdit();
     std::string name = macro::SanitizeText(m_draft.name, macro::kMaxNameBytes, false);
     const auto first = name.find_first_not_of(' ');
@@ -227,9 +243,14 @@ bool MacroEditor::Save(bool close) {
         ShowToast(L"Could not save: Cadence holds at most 256 macros", true);
         return false;
     }
-    m_draft.id = *id;
-    m_isNew = false;
-    m_dirty = false;
+    m_draft.id       = *id;
+    m_isNew          = false;
+    m_dirty          = false;
+    m_savedUndoIndex = m_undo.size();
+    m_savedReachable = true;
+    // Keep the assigned id across all undo/redo snapshots so undoing past the first save never duplicates the macro
+    for (auto& s : m_undo) s.draft.id = m_draft.id;
+    for (auto& s : m_redo) s.draft.id = m_draft.id;
     if (m_hwnd) {
         const std::wstring title = L"Edit macro - " + Utf8ToWide(m_draft.name) + L" - Cadence";
         SetWindowTextW(m_hwnd, title.c_str());
@@ -271,20 +292,10 @@ LRESULT CALLBACK MacroEditor::StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, 
 LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
     const HWND hwnd    = m_hwnd; // WM_NCDESTROY clears m_hwnd before the default handling
     const bool testing = m_testRunning.load() || m_countdown > 0;
+    const bool locked  = testing || m_recording;
     switch (msg) {
         case WM_NCCALCSIZE:
             if (wParam == TRUE) {
-                // No system frame; when maximized keep the content inside the screen
-                if (IsZoomed(m_hwnd)) {
-                    auto* p = reinterpret_cast<NCCALCSIZE_PARAMS*>(lParam);
-                    const UINT dpi = GetDpiForWindow(m_hwnd);
-                    const int fx = GetSystemMetricsForDpi(SM_CXFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                    const int fy = GetSystemMetricsForDpi(SM_CYFRAME, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi);
-                    p->rgrc[0].left += fx;
-                    p->rgrc[0].right -= fx;
-                    p->rgrc[0].top += fy;
-                    p->rgrc[0].bottom -= fy;
-                }
                 return 0;
             }
             break;
@@ -313,6 +324,15 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_GETMINMAXINFO: {
             auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
             mmi->ptMinTrackSize = {DipToPx(kMinW), DipToPx(kMinH)};
+            // Keep borderless WS_POPUP maximize inside the monitor's work area (never covering the taskbar)
+            if (m_hwnd) {
+                MONITORINFO mi{};
+                mi.cbSize = sizeof(mi);
+                if (GetMonitorInfoW(MonitorFromWindow(m_hwnd, MONITOR_DEFAULTTONEAREST), &mi)) {
+                    mmi->ptMaxPosition = {mi.rcWork.left - mi.rcMonitor.left, mi.rcWork.top - mi.rcMonitor.top};
+                    mmi->ptMaxSize     = {mi.rcWork.right - mi.rcWork.left, mi.rcWork.bottom - mi.rcWork.top};
+                }
+            }
             return 0;
         }
 
@@ -330,9 +350,19 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_DPICHANGED: {
-            m_dpi = static_cast<float>(HIWORD(wParam));
-            const auto* r = reinterpret_cast<const RECT*>(lParam);
-            SetWindowPos(m_hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            const float newDpi = static_cast<float>(HIWORD(wParam));
+            if (newDpi > 0.0f) m_dpi = newDpi;
+            if (const auto* r = reinterpret_cast<const RECT*>(lParam)) {
+                SetWindowPos(m_hwnd, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            RECT rc{};
+            GetClientRect(m_hwnd, &rc);
+            const uint32_t w = static_cast<uint32_t>(std::max(1L, rc.right - rc.left));
+            const uint32_t h = static_cast<uint32_t>(std::max(1L, rc.bottom - rc.top));
+            m_wDip = PxToDip(static_cast<int>(w));
+            m_hDip = PxToDip(static_cast<int>(h));
+            m_renderer.Resize(w, h, m_dpi);
+            RequestRender();
             return 0;
         }
 
@@ -386,7 +416,7 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_RBUTTONUP:
-            if (!testing) OnRButtonUp(PxToDip(GET_X_LPARAM(lParam)), PxToDip(GET_Y_LPARAM(lParam)));
+            if (!locked) OnRButtonUp(PxToDip(GET_X_LPARAM(lParam)), PxToDip(GET_Y_LPARAM(lParam)));
             return 0;
 
         case WM_MBUTTONDOWN:
@@ -403,11 +433,13 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_MOUSEHWHEEL: {
             const int delta = GET_WHEEL_DELTA_WPARAM(wParam);
             if (m_capture == Capture::Trigger) {
-                if (msg == WM_MOUSEWHEEL) OnCaptureMouse(delta > 0 ? macro::MouseInput::WheelUp : macro::MouseInput::WheelDown);
-                else OnCaptureMouse(delta > 0 ? macro::MouseInput::WheelRight : macro::MouseInput::WheelLeft);
+                if (delta != 0) {
+                    if (msg == WM_MOUSEWHEEL) OnCaptureMouse(delta > 0 ? macro::MouseInput::WheelUp : macro::MouseInput::WheelDown);
+                    else OnCaptureMouse(delta > 0 ? macro::MouseInput::WheelRight : macro::MouseInput::WheelLeft);
+                }
                 return 0;
             }
-            if (msg == WM_MOUSEHWHEEL || testing) return 0;
+            if (msg == WM_MOUSEHWHEEL || locked) return 0;
             m_wheelAccum += delta;
             const int notches = m_wheelAccum / WHEEL_DELTA;
             m_wheelAccum -= notches * WHEEL_DELTA;
@@ -421,26 +453,32 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
 
         case WM_KEYDOWN:
         case WM_SYSKEYDOWN:
-            if (testing) return 0; // the test run may be typing into this window
+            if (locked) return 0; // test run or recording: keyboard does not edit the macro
             if (OnKeyDown(wParam, msg == WM_SYSKEYDOWN)) return 0;
             break;
 
         case WM_KEYUP:
         case WM_SYSKEYUP:
-            if (testing || OnKeyUp(wParam)) return 0;
+            if (locked || OnKeyUp(wParam)) return 0;
             break;
 
         case WM_CHAR:
-            if (!testing) OnChar(static_cast<wchar_t>(wParam));
+            if (!locked) OnChar(static_cast<wchar_t>(wParam));
             return 0;
 
         case WM_SYSCHAR:
-            if (m_capture != Capture::None || testing) return 0;
+            if (m_swallowSysChar || m_capture != Capture::None || locked) {
+                m_swallowSysChar = false;
+                return 0;
+            }
             break;
 
         case WM_SYSCOMMAND:
-            // A plain Alt press would open the window menu and swallow the next keys
-            if ((wParam & 0xFFF0) == SC_KEYMENU && lParam == 0) return 0;
+            // Suppress Alt / Alt+Space system menu when plain Alt or right after capturing an Alt+<key>
+            if ((wParam & 0xFFF0) == SC_KEYMENU && (lParam == 0 || m_swallowSysChar || m_capture != Capture::None)) {
+                m_swallowSysChar = false;
+                return 0;
+            }
             break;
 
         case WM_ACTIVATE:
@@ -483,7 +521,12 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
         case kMsgTestDone:
             if (m_testThread.joinable()) {
                 m_testThread.join();
-                ShowToast(L"Test run finished");
+                const uint64_t failed = m_testFailedInputs.load(std::memory_order_acquire);
+                if (failed > 0) {
+                    ShowToast(L"Test run finished - Windows blocked some input (target may need admin)", true);
+                } else {
+                    ShowToast(L"Test run finished");
+                }
             }
             m_testRunning = false;
             RequestRender();
@@ -494,6 +537,7 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_DESTROY:
+            CancelPick();
             StopTest();
             if (m_recording) StopRecording(false);
             m_countdown = 0;
@@ -538,9 +582,11 @@ void MacroEditor::OnMouseMove(float x, float y) {
 
 void MacroEditor::OnLButtonDown(float x, float y, bool dbl) {
     const bool testing = m_testRunning.load() || m_countdown > 0;
+    const bool rec     = m_recording;
     for (auto it = m_hits.rbegin(); it != m_hits.rend(); ++it) {
         if (!PtInRectF(it->rect, x, y)) continue;
-        if (testing && it->id != "test_btn" && it->id != "close" && it->id != "min") return; // the run may be clicking here
+        if (testing && it->id != "test_btn" && it->id != "close" && it->id != "min" && it->id != "max") return;
+        if (rec && it->id != "t_rec" && it->id != "close" && it->id != "min" && it->id != "max") return;
         if (m_edit && it->id != m_edit->id) CommitEdit();
         if (m_capture != Capture::None && it->id != "trig_cap" && it->id != "i_key") CancelCapture();
         if (it->onClick) {
@@ -551,7 +597,7 @@ void MacroEditor::OnLButtonDown(float x, float y, bool dbl) {
         }
         return;
     }
-    if (testing) return;
+    if (testing || rec) return;
     CommitEdit();
     CancelCapture();
     RequestRender();
@@ -561,13 +607,17 @@ void MacroEditor::OnRButtonUp(float x, float y) {
     for (auto it = m_hits.rbegin(); it != m_hits.rend(); ++it) {
         if (!PtInRectF(it->rect, x, y)) continue;
         if (it->id.starts_with("row_")) {
+            // Commit any open inspector field BEFORE changing selection so edits land on the right row
+            CommitEdit();
+            CancelCapture();
             const size_t row = static_cast<size_t>(std::stoul(it->id.substr(4)));
             if (row < m_rows.size() && std::find(m_selection.begin(), m_selection.end(), m_rows[row].path) == m_selection.end()) {
                 SelectRow(row, false, false);
             }
-            CommitEdit();
             ShowRowMenu();
         } else if (it->id == "list_bg") {
+            CommitEdit();
+            CancelCapture();
             ShowRowMenu();
         }
         return;
@@ -578,6 +628,7 @@ void MacroEditor::OnWheel(float x, float y, int notches) {
     for (auto it = m_hits.rbegin(); it != m_hits.rend(); ++it) {
         if (!PtInRectF(it->rect, x, y)) continue;
         if (it->onWheel) {
+            if (m_edit && m_edit->id == it->id) CommitEdit();
             auto fn = it->onWheel;
             fn(notches);
             return;
@@ -585,7 +636,7 @@ void MacroEditor::OnWheel(float x, float y, int notches) {
         if (it->id.starts_with("row_") || it->id == "list_bg") break;
         return;
     }
-    if (x > kPanelW && y > m_listTop && y < m_listTop + static_cast<float>(m_listRows) * kRowH + kRowH) {
+    if (x > kPanelW && y > m_listTop && y < m_listBottom) {
         m_listScroll = std::max(0, m_listScroll - notches * 3); // clamped when the list is drawn
         RequestRender();
     }
@@ -600,19 +651,23 @@ bool MacroEditor::OnKeyDown(WPARAM vk, bool sys) {
             CancelCapture();
             return true;
         }
-        if (IsModifierKey(vk)) return true; // the key comes next, or the modifier alone on its release
+        if (IsModifierKey(vk)) {
+            m_captureModPressed = true;
+            return true; // the key comes next, or the modifier alone on its release
+        }
         if (vk == VK_PROCESSKEY || vk == VK_PACKET) return true;
         m_captureKeyDown = true;
+        if (sys) m_swallowSysChar = true;
         FinishCapture(static_cast<uint16_t>(vk), false, macro::MouseInput::Left, HeldModifiers());
         return true;
     }
     if (m_edit) return EditKey(vk) || !sys;
 
-    const bool ctrl  = KeyHeld(VK_CONTROL);
-    const bool shift = KeyHeld(VK_SHIFT);
     const bool alt   = KeyHeld(VK_MENU);
+    const bool ctrl  = KeyHeld(VK_CONTROL) && !alt; // AltGr reports Ctrl+Alt; never treat it as Ctrl shortcut
+    const bool shift = KeyHeld(VK_SHIFT);
 
-    if (alt && (vk == VK_UP || vk == VK_DOWN)) {
+    if (alt && !KeyHeld(VK_CONTROL) && (vk == VK_UP || vk == VK_DOWN)) {
         ApplyEdit([&](auto& a) { return macro::MoveActions(a, m_selection, vk == VK_UP); }, nullptr);
         return true;
     }
@@ -633,7 +688,14 @@ bool MacroEditor::OnKeyDown(WPARAM vk, bool sys) {
                 return true;
             case 'A':
                 m_selection.clear();
-                for (size_t i = 0; i < m_draft.actions.size(); ++i) m_selection.push_back({i});
+                for (const auto& r : m_rows) m_selection.push_back(r.path);
+                if (!m_rows.empty()) {
+                    m_anchor = m_rows.front().path;
+                    m_cursor = m_rows.back().path;
+                } else {
+                    m_anchor.reset();
+                    m_cursor.reset();
+                }
                 RequestRender();
                 return true;
             default: break;
@@ -661,7 +723,13 @@ bool MacroEditor::OnKeyDown(WPARAM vk, bool sys) {
             ShowAddMenu();
             return true;
         case VK_ESCAPE:
+            if (m_picking) {
+                CancelPick();
+                return true;
+            }
             m_selection.clear();
+            m_anchor.reset();
+            m_cursor.reset();
             RequestRender();
             return true;
         default:
@@ -671,8 +739,8 @@ bool MacroEditor::OnKeyDown(WPARAM vk, bool sys) {
 
 bool MacroEditor::OnKeyUp(WPARAM vk) {
     if (m_capture == Capture::None) return false;
-    if (IsModifierKey(vk) && !m_captureKeyDown) {
-        // A modifier pressed and released alone is the key itself
+    if (IsModifierKey(vk) && !m_captureKeyDown && m_captureModPressed) {
+        // A modifier pressed and released alone during capture is the key itself
         uint16_t key = static_cast<uint16_t>(vk); // Win keys stay left / right, like Raw Input reports them
         switch (ModifierBit(vk)) {
             case macro::kModCtrl:  key = VK_CONTROL; break;
@@ -690,12 +758,16 @@ void MacroEditor::OnChar(wchar_t ch) {
     if (ch == L'\r' || ch == L'\n' || ch == L'\t' || ch == 27 || ch == L'\b') return; // handled as keys
     if (KeyHeld(VK_CONTROL) && !KeyHeld(VK_MENU)) return;                                  // shortcuts, not text
     const int kind = static_cast<int>(m_edit->kind);
+    // Validate against the post-clear state BEFORE clearing selectAll, so invalid keys never wipe the field
+    const std::wstring emptyStr;
+    const std::wstring& checkText = m_edit->selectAll ? emptyStr : m_edit->text;
+    const size_t checkCaret       = m_edit->selectAll ? 0u : m_edit->caret;
+    if (!CharAllowed(ch, kind, checkText, checkCaret)) return;
     if (m_edit->selectAll) {
         m_edit->text.clear();
         m_edit->caret     = 0;
         m_edit->selectAll = false;
     }
-    if (!CharAllowed(ch, kind, m_edit->text, m_edit->caret)) return;
     if (m_edit->kind == FieldKind::Decimal && ch == L',') ch = L'.';
     EditInsert(std::wstring_view(&ch, 1));
 }
@@ -743,8 +815,10 @@ void MacroEditor::EditInsert(std::wstring_view s) {
         e.selectAll = false;
     }
     const size_t room = e.maxChars > e.text.size() ? e.maxChars - e.text.size() : 0;
+    const bool   cut  = s.size() > room;
     std::wstring add(s.substr(0, room));
-    if (!add.empty() && IS_HIGH_SURROGATE(add.back())) add.pop_back();
+    // Only strip a trailing high surrogate if truncation split a multi-unit paste; single WM_CHAR surrogates arrive one by one
+    if (cut && !add.empty() && IS_HIGH_SURROGATE(add.back())) add.pop_back();
     e.text.insert(e.caret, add);
     e.caret += add.size();
     RequestRender();
@@ -752,10 +826,12 @@ void MacroEditor::EditInsert(std::wstring_view s) {
 
 bool MacroEditor::EditKey(WPARAM vk) {
     auto& e = *m_edit;
-    const bool ctrl  = KeyHeld(VK_CONTROL);
+    const bool ctrl  = KeyHeld(VK_CONTROL) && !KeyHeld(VK_MENU); // AltGr is not a Ctrl shortcut
     const bool shift = KeyHeld(VK_SHIFT);
     const auto stepLeft = [&](size_t i) { return (i >= 2 && IS_LOW_SURROGATE(e.text[i - 1]) && IS_HIGH_SURROGATE(e.text[i - 2])) ? 2u : 1u; };
-    const auto stepRight = [&](size_t i) { return (i + 1 < e.text.size() && IS_HIGH_SURROGATE(e.text[i])) ? 2u : 1u; };
+    const auto stepRight = [&](size_t i) {
+        return (i + 1 < e.text.size() && IS_HIGH_SURROGATE(e.text[i]) && IS_LOW_SURROGATE(e.text[i + 1])) ? 2u : 1u;
+    };
 
     switch (vk) {
         case VK_RETURN:
@@ -841,26 +917,33 @@ bool MacroEditor::EditKey(WPARAM vk) {
                 std::wstring pasted;
                 if (OpenClipboard(m_hwnd)) {
                     if (HANDLE h = GetClipboardData(CF_UNICODETEXT)) {
+                        const size_t maxUnits = std::min<size_t>(GlobalSize(h) / sizeof(wchar_t), 8192);
                         if (const auto* src = static_cast<const wchar_t*>(GlobalLock(h))) {
-                            pasted.assign(src, wcsnlen(src, 8192));
+                            pasted.assign(src, wcsnlen(src, maxUnits));
                             GlobalUnlock(h);
                         }
                     }
                     CloseClipboard();
                 }
+                const std::wstring baseText = e.selectAll ? std::wstring() : e.text;
+                const size_t       basePos  = e.selectAll ? 0u : e.caret;
                 std::wstring clean;
                 const int kind = static_cast<int>(e.kind);
                 for (wchar_t ch : pasted) {
                     if (ch == L'\r') continue;
-                    if (ch == L'\n' || ch == L'\t') {
-                        if (e.newlines && ch == L'\n') clean += L'↵';
+                    if (ch == L'\n') {
+                        if (e.newlines) clean += L'↵';
                         else if (e.kind == FieldKind::Text) clean += L' ';
                         continue;
                     }
-                    if (kind != 0 && !CharAllowed(ch, kind, e.text + clean, e.caret + clean.size())) continue;
+                    if (ch == L'\t') {
+                        if (e.kind == FieldKind::Text) clean += e.newlines ? L'\t' : L' ';
+                        continue;
+                    }
+                    if (!CharAllowed(ch, kind, baseText + clean, basePos + clean.size())) continue;
                     clean += (e.kind == FieldKind::Decimal && ch == L',') ? L'.' : ch;
                 }
-                EditInsert(clean);
+                if (!clean.empty()) EditInsert(clean);
                 break;
             }
             if (vk == 'S') {
@@ -879,15 +962,18 @@ bool MacroEditor::EditKey(WPARAM vk) {
 // =============================================================================
 void MacroEditor::BeginCapture(Capture what) {
     CommitEdit();
-    m_capture        = what;
-    m_captureKeyDown = false;
+    m_capture           = what;
+    m_captureKeyDown    = false;
+    m_captureModPressed = false;
     SetFocus(m_hwnd);
     RequestRender();
 }
 
 void MacroEditor::CancelCapture() {
     if (m_capture == Capture::None) return;
-    m_capture = Capture::None;
+    m_capture           = Capture::None;
+    m_captureKeyDown    = false;
+    m_captureModPressed = false;
     RequestRender();
 }
 
@@ -910,8 +996,10 @@ void MacroEditor::FinishCapture(uint16_t vk, bool isMouse, macro::MouseInput mou
         ModifySelected([&](macro::Action& a) {
             auto* k = std::get_if<macro::KeyAction>(&a.data);
             if (!k) return false;
+            const uint8_t cleanMods = static_cast<uint8_t>(mods & ~ModifierBit(vk));
+            if (k->vk == vk && k->modifiers == cleanMods) return false;
             k->vk        = vk;
-            k->modifiers = static_cast<uint8_t>(mods & ~ModifierBit(vk));
+            k->modifiers = cleanMods;
             return true;
         });
     }
@@ -925,6 +1013,19 @@ void MacroEditor::SetTrigger(macro::Trigger trigger) {
             if (auto* k = std::get_if<macro::KeyTrigger>(&trigger)) k->mode = *mode;
             if (auto* t = std::get_if<macro::MouseTrigger>(&trigger)) t->mode = *mode;
         }
+        auto sameTrigger = [](const macro::Trigger& a, const macro::Trigger& b) {
+            if (a.index() != b.index()) return false;
+            if (const auto* ka = std::get_if<macro::KeyTrigger>(&a)) {
+                const auto& kb = std::get<macro::KeyTrigger>(b);
+                return ka->vk == kb.vk && ka->modifiers == kb.modifiers && ka->mode == kb.mode && ka->suppress == kb.suppress;
+            }
+            if (const auto* ma = std::get_if<macro::MouseTrigger>(&a)) {
+                const auto& mb = std::get<macro::MouseTrigger>(b);
+                return ma->input == mb.input && ma->modifiers == mb.modifiers && ma->mode == mb.mode && ma->suppress == mb.suppress;
+            }
+            return std::holds_alternative<macro::NoTrigger>(a);
+        };
+        if (sameTrigger(m.trigger, trigger)) return false;
         m.trigger = std::move(trigger);
         return true;
     });
@@ -952,10 +1053,12 @@ void MacroEditor::ShowTriggerMenu() {
     AppendMenuW(menu, MF_STRING, kNone, L"No trigger (run from the list only)");
     POINT pt{};
     GetCursorPos(&pt);
+    const std::weak_ptr<bool> alive = m_alive;
     m_dialogOpen = true;
     const UINT cmd = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_hwnd, nullptr));
-    m_dialogOpen = false;
     DestroyMenu(menu);
+    if (alive.expired() || !m_hwnd) return;
+    m_dialogOpen = false;
     const auto mouse = [&](macro::MouseInput in) { SetTrigger(macro::MouseTrigger{in, HeldModifiers(), macro::TriggerMode::Toggle, false}); };
     switch (cmd) {
         case kPress:  BeginCapture(Capture::Trigger); break;
@@ -968,7 +1071,13 @@ void MacroEditor::ShowTriggerMenu() {
         case kWDown:  mouse(macro::MouseInput::WheelDown); break;
         case kWLeft:  mouse(macro::MouseInput::WheelLeft); break;
         case kWRight: mouse(macro::MouseInput::WheelRight); break;
-        case kNone:   ModifyMacro([](macro::Macro& m) { m.trigger = macro::NoTrigger{}; return true; }); break;
+        case kNone:
+            ModifyMacro([](macro::Macro& m) {
+                if (std::holds_alternative<macro::NoTrigger>(m.trigger)) return false;
+                m.trigger = macro::NoTrigger{};
+                return true;
+            });
+            break;
         default: break;
     }
 }
@@ -989,35 +1098,35 @@ void MacroEditor::ShowAddMenu() {
     AppendMenuW(menu, MF_STRING, kNote, L"Note");
     POINT pt{};
     GetCursorPos(&pt);
+    const std::weak_ptr<bool> alive = m_alive;
     m_dialogOpen = true;
     const UINT cmd = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_hwnd, nullptr));
-    m_dialogOpen = false;
     DestroyMenu(menu);
+    if (alive.expired() || !m_hwnd) return;
+    m_dialogOpen = false;
     switch (cmd) {
         case kKey:
-            AddAction(macro::Action{macro::KeyAction{'A', macro::PressMode::Press, 0, 0, true}});
-            BeginCapture(Capture::ActionKey);
+            if (AddAction(macro::Action{macro::KeyAction{'A', macro::PressMode::Press, 0, 0, true}})) {
+                BeginCapture(Capture::ActionKey);
+            }
             break;
-        case kClick: AddAction(macro::Action{macro::MouseButtonAction{}}); break;
+        case kClick: (void)AddAction(macro::Action{macro::MouseButtonAction{}}); break;
         case kMove: {
             POINT cur{};
             GetCursorPos(&cur);
-            AddAction(macro::Action{macro::MouseMoveAction{macro::MoveMode::Absolute, cur.x, cur.y, 0}});
+            (void)AddAction(macro::Action{macro::MouseMoveAction{macro::MoveMode::Absolute, cur.x, cur.y, 0}});
             break;
         }
-        case kWheel: AddAction(macro::Action{macro::MouseWheelAction{-120, false}}); break;
+        case kWheel: (void)AddAction(macro::Action{macro::MouseWheelAction{-120, false}}); break;
         case kText:
-            AddAction(macro::Action{macro::TextAction{}});
-            m_pendingFocus = "i_text";
+            if (AddAction(macro::Action{macro::TextAction{}})) m_pendingFocus = "i_text";
             break;
         case kWait:
-            AddAction(macro::Action{macro::WaitAction{100, 100}});
-            m_pendingFocus = "i_wait";
+            if (AddAction(macro::Action{macro::WaitAction{100, 100}})) m_pendingFocus = "i_wait";
             break;
-        case kGroup: AddAction(macro::Action{macro::GroupAction{2, {}}}); break;
+        case kGroup: (void)AddAction(macro::Action{macro::GroupAction{2, {}}}); break;
         case kNote:
-            AddAction(macro::Action{macro::CommentAction{}});
-            m_pendingFocus = "i_text";
+            if (AddAction(macro::Action{macro::CommentAction{}})) m_pendingFocus = "i_text";
             break;
         default: break;
     }
@@ -1032,10 +1141,12 @@ void MacroEditor::ShowRecordMenu() {
     AppendMenuW(menu, check(g_recordOptions.mouseMoves), 3, L"Record mouse movement");
     POINT pt{};
     GetCursorPos(&pt);
+    const std::weak_ptr<bool> alive = m_alive;
     m_dialogOpen = true;
     const UINT cmd = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_hwnd, nullptr));
-    m_dialogOpen = false;
     DestroyMenu(menu);
+    if (alive.expired() || !m_hwnd) return;
+    m_dialogOpen = false;
     if (cmd == 1) g_recordOptions.waits = !g_recordOptions.waits;
     if (cmd == 2) g_recordOptions.clickPositions = !g_recordOptions.clickPositions;
     if (cmd == 3) g_recordOptions.mouseMoves = !g_recordOptions.mouseMoves;
@@ -1066,10 +1177,12 @@ void MacroEditor::ShowRowMenu() {
     item(9, L"Move down\tAlt+Down", block);
     POINT pt{};
     GetCursorPos(&pt);
+    const std::weak_ptr<bool> alive = m_alive;
     m_dialogOpen = true;
     const UINT cmd = static_cast<UINT>(TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, m_hwnd, nullptr));
-    m_dialogOpen = false;
     DestroyMenu(menu);
+    if (alive.expired() || !m_hwnd) return;
+    m_dialogOpen = false;
     switch (cmd) {
         case 1: CopySelection(true); break;
         case 2: CopySelection(false); break;
@@ -1087,19 +1200,26 @@ void MacroEditor::ShowRowMenu() {
 // =============================================================================
 // Editing
 // =============================================================================
-void MacroEditor::AddAction(macro::Action action) {
+bool MacroEditor::AddAction(macro::Action action) {
+    const bool isGroup = std::holds_alternative<macro::GroupAction>(action.data);
     std::vector<macro::Action> items;
     items.push_back(std::move(action));
-    ApplyEdit([&](auto& a) { return macro::InsertActions(a, m_selection, std::move(items)); }, L"A macro holds at most 20000 actions");
+    return ApplyEdit([&](auto& a) { return macro::InsertActions(a, m_selection, std::move(items)); },
+                     isGroup ? L"Action or group nesting limit reached" : L"A macro holds at most 20000 actions");
 }
 
-void MacroEditor::PushUndo() {
-    m_undo.push_back(Snapshot{m_draft, m_selection});
+void MacroEditor::PushUndo(Snapshot snap) {
+    if (m_savedReachable && m_undo.size() < m_savedUndoIndex) {
+        m_savedReachable = false; // branched away from an earlier undone point
+    }
+    m_undo.push_back(std::move(snap));
     size_t total = 0;
     for (const auto& s : m_undo) total += macro::CountActions(s.draft.actions);
     while (m_undo.size() > 1 && (m_undo.size() > kMaxUndoSteps || total > kMaxUndoActions)) {
         total -= macro::CountActions(m_undo.front().draft.actions);
         m_undo.erase(m_undo.begin());
+        if (m_savedUndoIndex > 0) --m_savedUndoIndex;
+        else m_savedReachable = false;
     }
 }
 
@@ -1110,20 +1230,22 @@ void MacroEditor::OnChanged() {
     RequestRender();
 }
 
-void MacroEditor::ModifyMacro(const std::function<bool(macro::Macro&)>& fn) {
-    PushUndo();
+bool MacroEditor::ModifyMacro(const std::function<bool(macro::Macro&)>& fn) {
+    if (Busy()) return false;
+    Snapshot before{m_draft, m_selection};
     if (!fn(m_draft)) {
-        m_undo.pop_back();
         RequestRender();
-        return;
+        return false;
     }
+    PushUndo(std::move(before));
     OnChanged();
+    return true;
 }
 
-void MacroEditor::ModifySelected(const std::function<bool(macro::Action&)>& fn) {
-    if (m_selection.size() != 1) return;
+bool MacroEditor::ModifySelected(const std::function<bool(macro::Action&)>& fn) {
+    if (Busy() || m_selection.size() != 1) return false;
     const macro::ActionPath path = m_selection.front();
-    ModifyMacro([&](macro::Macro& m) {
+    return ModifyMacro([&](macro::Macro& m) {
         macro::Action* a = macro::ActionAt(m.actions, path);
         if (!a) return false;
         try {
@@ -1137,13 +1259,13 @@ void MacroEditor::ModifySelected(const std::function<bool(macro::Action&)>& fn) 
 bool MacroEditor::ApplyEdit(const std::function<std::optional<std::vector<macro::ActionPath>>(std::vector<macro::Action>&)>& edit,
                             const wchar_t* refused) {
     if (Busy()) return false;
-    PushUndo();
+    Snapshot before{m_draft, m_selection};
     auto next = edit(m_draft.actions);
     if (!next) {
-        m_undo.pop_back();
         if (refused) ShowToast(refused, true);
         return false;
     }
+    PushUndo(std::move(before));
     m_selection = std::move(*next);
     m_anchor.reset();
     m_cursor.reset();
@@ -1161,24 +1283,38 @@ bool MacroEditor::ApplyEdit(const std::function<std::optional<std::vector<macro:
 void MacroEditor::Undo() {
     if (m_undo.empty() || Busy()) return;
     CancelEdit();
+    const std::string keepId = m_draft.id;
     m_redo.push_back(Snapshot{std::move(m_draft), std::move(m_selection)});
     m_draft     = std::move(m_undo.back().draft);
     m_selection = std::move(m_undo.back().selection);
+    if (!keepId.empty()) m_draft.id = keepId;
     m_undo.pop_back();
-    m_dirty = true;
+    m_dirty = !(m_savedReachable && m_undo.size() == m_savedUndoIndex);
     RebuildRows();
+    m_anchor = m_selection.empty() ? std::nullopt : std::optional(m_selection.front());
+    m_cursor = m_selection.empty() ? std::nullopt : std::optional(m_selection.back());
+    if (m_cursor) {
+        if (const auto row = RowOf(*m_cursor)) EnsureRowVisible(*row);
+    }
     RequestRender();
 }
 
 void MacroEditor::Redo() {
     if (m_redo.empty() || Busy()) return;
     CancelEdit();
+    const std::string keepId = m_draft.id;
     m_undo.push_back(Snapshot{std::move(m_draft), std::move(m_selection)});
     m_draft     = std::move(m_redo.back().draft);
     m_selection = std::move(m_redo.back().selection);
+    if (!keepId.empty()) m_draft.id = keepId;
     m_redo.pop_back();
-    m_dirty = true;
+    m_dirty = !(m_savedReachable && m_undo.size() == m_savedUndoIndex);
     RebuildRows();
+    m_anchor = m_selection.empty() ? std::nullopt : std::optional(m_selection.front());
+    m_cursor = m_selection.empty() ? std::nullopt : std::optional(m_selection.back());
+    if (m_cursor) {
+        if (const auto row = RowOf(*m_cursor)) EnsureRowVisible(*row);
+    }
     RequestRender();
 }
 
@@ -1252,6 +1388,7 @@ void MacroEditor::EnsureRowVisible(size_t row) {
 }
 
 void MacroEditor::CopySelection(bool cut) {
+    if (cut && Busy()) return;
     auto copied = macro::CopyActions(m_draft.actions, m_selection);
     if (copied.empty()) return;
     const size_t n = copied.size();
@@ -1264,31 +1401,43 @@ void MacroEditor::CopySelection(bool cut) {
 }
 
 void MacroEditor::Paste() {
-    if (g_clipboard.empty()) return;
+    if (g_clipboard.empty() || Busy()) return;
     auto items = g_clipboard;
-    ApplyEdit([&](auto& a) { return macro::InsertActions(a, m_selection, std::move(items)); }, L"A macro holds at most 20000 actions");
+    ApplyEdit([&](auto& a) { return macro::InsertActions(a, m_selection, std::move(items)); },
+              L"Paste did not fit (max 20000 actions or 16 group levels)");
+}
+
+void MacroEditor::CancelPick() {
+    if (!m_picking) return;
+    m_picking = false;
+    ++m_pickGen;
+    if (m_host.cancelPick) m_host.cancelPick();
+    RequestRender();
 }
 
 void MacroEditor::PickPosition() {
-    if (m_selection.size() != 1 || !m_host.pickPoint) return;
-    const macro::ActionPath  path = m_selection.front();
+    if (Busy() || m_selection.size() != 1 || !m_host.pickPoint) return;
+    const macro::ActionPath  path  = m_selection.front();
+    const uint64_t           gen   = ++m_pickGen;
     const std::weak_ptr<bool> alive = m_alive;
     m_picking = true;
     ShowToast(L"Click the spot on the screen. Esc cancels");
     m_host.pickPoint(
-        [this, alive, path](POINT pt) {
-            if (alive.expired()) return;
+        [this, alive, path, gen](POINT pt) {
+            if (alive.expired() || !m_picking || m_pickGen != gen) return;
             m_picking = false;
-            ModifyMacro([&](macro::Macro& m) {
+            (void)ModifyMacro([&](macro::Macro& m) {
                 macro::Action* a = macro::ActionAt(m.actions, path);
                 if (!a) return false;
                 if (auto* b = std::get_if<macro::MouseButtonAction>(&a->data)) {
+                    if (b->move == macro::MoveMode::Absolute && b->x == pt.x && b->y == pt.y) return false;
                     b->move = macro::MoveMode::Absolute;
                     b->x    = pt.x;
                     b->y    = pt.y;
                     return true;
                 }
                 if (auto* mv = std::get_if<macro::MouseMoveAction>(&a->data)) {
+                    if (mv->mode == macro::MoveMode::Absolute && mv->x == pt.x && mv->y == pt.y) return false;
                     mv->mode = macro::MoveMode::Absolute;
                     mv->x    = pt.x;
                     mv->y    = pt.y;
@@ -1298,8 +1447,8 @@ void MacroEditor::PickPosition() {
             });
             ShowToast(std::format(L"Position {}, {}", pt.x, pt.y));
         },
-        [this, alive]() {
-            if (alive.expired()) return;
+        [this, alive, gen]() {
+            if (alive.expired() || m_pickGen != gen) return;
             m_picking = false;
             RequestRender();
         });
@@ -1313,17 +1462,23 @@ bool MacroEditor::CadenceHasFocus() const {
 }
 
 bool MacroEditor::HandleRawInput(bool isMouse, uint16_t code, bool isDown) {
-    if (!isMouse && (code == VK_CONTROL || code == VK_LCONTROL || code == VK_RCONTROL)) m_recCtrlDown = isDown;
-
     // Esc stops a test run, or its countdown, from anywhere
     if (!isMouse && code == VK_ESCAPE && isDown && (m_countdown > 0 || m_testRunning.load())) {
         StopTest();
         ShowToast(L"Test run stopped");
         return true;
     }
+
+    // While capturing a trigger or action key in the editor, block MainWindow hotkeys & macro triggers
+    if (m_capture != Capture::None) {
+        return true;
+    }
+
+    const bool ctrlHeld = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
+
     if (!m_recording) {
         // Ctrl+F10 starts recording from anywhere while the editor is open
-        if (!isMouse && code == VK_F10 && isDown && m_recCtrlDown && !Busy() && !m_dialogOpen && m_capture == Capture::None) {
+        if (!isMouse && code == VK_F10 && isDown && ctrlHeld && !Busy() && !m_dialogOpen) {
             StartRecording();
             return true;
         }
@@ -1331,9 +1486,9 @@ bool MacroEditor::HandleRawInput(bool isMouse, uint16_t code, bool isDown) {
     }
 
     if (!isMouse) {
-        if (code == VK_F10) {
-            if (isDown && m_recCtrlDown) StopRecording(true);
-            return true; // the stop key itself is never part of the recording
+        if (code == VK_F10 && ctrlHeld) {
+            if (isDown) StopRecording(true);
+            return true; // Ctrl+F10 stops recording and is never part of it
         }
         if (!CadenceHasFocus()) RecordEvent(macro::RecordedKind::Key, code, isDown);
         return true;
@@ -1342,7 +1497,8 @@ bool MacroEditor::HandleRawInput(bool isMouse, uint16_t code, bool isDown) {
     if (wheel && !isDown) return true;
     const DWORD pos = GetMessagePos();
     const POINT pt{GET_X_LPARAM(pos), GET_Y_LPARAM(pos)};
-    if (WindowIsCadence(WindowFromPoint(pt))) return true; // clicks on Cadence, like Stop, are not recorded
+    // Ignore button-downs / wheels over Cadence (like clicking Stop), but still allow button-ups of drags started outside
+    if ((isDown || wheel) && WindowIsCadence(WindowFromPoint(pt))) return true;
     RecordEvent(wheel ? macro::RecordedKind::Wheel : macro::RecordedKind::Button, code, isDown);
     return true;
 }
@@ -1372,6 +1528,7 @@ void MacroEditor::StartRecording() {
 
 void MacroEditor::StopRecording(bool keep) {
     if (!m_recording) return;
+    CancelEdit();
     m_recording = false;
     if (m_hwnd) KillTimer(m_hwnd, kTimerSample);
     auto events = std::move(m_recorded);
@@ -1398,7 +1555,7 @@ void MacroEditor::ToggleTest() {
         ShowToast(L"Test run stopped");
         return;
     }
-    if (m_recording) return;
+    if (Busy()) return;
     CommitEdit();
     CancelCapture();
     if (m_draft.actions.empty()) {
@@ -1413,13 +1570,15 @@ void MacroEditor::ToggleTest() {
 
 void MacroEditor::StartTest() {
     if (m_testThread.joinable()) m_testThread.join();
+    m_testFailedInputs.store(0, std::memory_order_relaxed);
     m_testRunning = true;
     const HWND hwnd = m_hwnd;
-    m_testThread = std::jthread([macroCopy = m_draft, hwnd](std::stop_token stop) {
+    m_testThread = std::jthread([this, macroCopy = m_draft, hwnd](std::stop_token stop) {
         macro::Win32InputSink sink;
         macro::Win32MacroClock clock;
         macro::MacroRunner runner(sink, clock, GetTickCount64() * 0x9E3779B97F4A7C15ull);
-        runner.Run(macroCopy, 1, stop);
+        const auto res = runner.Run(macroCopy, 1, stop);
+        m_testFailedInputs.store(res.failedInputs, std::memory_order_release);
         PostMessageW(hwnd, kMsgTestDone, 0, 0);
     });
     RequestRender();
@@ -1439,6 +1598,7 @@ void MacroEditor::StopTest() {
 }
 
 void MacroEditor::StopActivity() {
+    CancelPick();
     if (m_recording) StopRecording(true);
     StopTest();
 }

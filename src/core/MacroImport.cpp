@@ -551,14 +551,16 @@ Macro ConvertTgm3Macro(const JsonObject& o, size_t index, std::string_view fallb
 std::string StripTagsLower(std::string_view text) {
     std::string out;
     out.reserve(text.size());
+    size_t noTagCloseBefore = 0; // avoids O(N^2) rescans on runs of '<' with no '>' or '\n'
     for (size_t i = 0; i < text.size(); ++i) {
         const char c = text[i];
-        if (c == '<') {
+        if (c == '<' && i >= noTagCloseBefore) {
             const size_t close = text.find_first_of(">\n", i + 1);
             if (close != std::string_view::npos && text[close] == '>') {
                 i = close;
                 continue;
             }
+            noTagCloseBefore = (close == std::string_view::npos) ? text.size() : close + 1;
         }
         out.push_back((c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c);
     }

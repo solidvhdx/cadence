@@ -146,6 +146,13 @@ uint8_t MacroEngine::HeldModifiers() const noexcept {
     return static_cast<uint8_t>(mods);
 }
 
+void MacroEngine::SyncHeldModifiers(uint8_t actualHeldMods) noexcept {
+    if ((actualHeldMods & kModCtrl) == 0)  m_keysDown[kVkCtrl]  = m_keysDown[kVkLCtrl]  = m_keysDown[kVkRCtrl]  = false;
+    if ((actualHeldMods & kModShift) == 0) m_keysDown[kVkShift] = m_keysDown[kVkLShift] = m_keysDown[kVkRShift] = false;
+    if ((actualHeldMods & kModAlt) == 0)   m_keysDown[kVkAlt]   = m_keysDown[kVkLAlt]   = m_keysDown[kVkRAlt]   = false;
+    if ((actualHeldMods & kModWin) == 0)   m_keysDown[kVkLWin]  = m_keysDown[kVkRWin]   = false;
+}
+
 void MacroEngine::OnInput(const InputEvent& event) {
     if (event.device == InputDevice::Keyboard && event.code < m_keysDown.size()) {
         m_keysDown[event.code] = event.down;

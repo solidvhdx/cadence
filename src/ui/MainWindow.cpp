@@ -128,9 +128,11 @@ bool MainWindow::IsProcessElevated() noexcept {
 void MainWindow::RestartAsAdministrator() {
     const auto exePath = UpdateChecker::CurrentExePath();
     if (exePath.empty()) return;
+    if (m_editor && !m_editor->RequestClose()) return;
 
     SaveConfigNow();
     m_engine.Stop();
+    if (m_macroEngine) m_macroEngine->StopAll();
 
     SHELLEXECUTEINFOW sei{};
     sei.cbSize       = sizeof(sei);
@@ -285,7 +287,7 @@ bool MainWindow::Create(HINSTANCE hInstance, bool previewUpdate) {
         m_engine.HandleHotkeyRelease(OperatingMode::KPS);
     };
     cbs.onPanicStop  = [this]() { PanicStopAll(); };
-    cbs.onRawInput   = [this](bool isMouse, uint16_t code, bool isDown) { OnMacroRawInput(isMouse, code, isDown); };
+    cbs.onRawInput   = [this](bool isMouse, uint16_t code, bool isDown) { return OnMacroRawInput(isMouse, code, isDown); };
     m_hotkeys.Initialize(m_hwnd, std::move(cbs));
 
     m_macroEngine = std::make_unique<macro::MacroEngine>(
@@ -444,6 +446,15 @@ void MainWindow::RemoveTrayIcon() {
 
 void MainWindow::HideToTray() {
     if (!m_hwnd) return;
+    if (m_flipping) {
+        m_flipping      = false;
+        m_flipSnapshots = false;
+        m_macroSide     = m_flipToMacros;
+        m_config.settings.showMacros = m_macroSide;
+        m_swapIconAngle = std::fmod(m_swapIconStartAngle - 180.0f, 360.0f);
+        m_renderer.ReleaseSnapshots();
+        SaveConfigNow();
+    }
     m_inTray = true;
     KillTimer(m_hwnd, kTimerAnim);
     KillTimer(m_hwnd, kTimerTelemetry);
@@ -750,7 +761,7 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 if (len > 0 && DragQueryFileW(drop, i, path.data(), len + 1) == len) files.emplace_back(path);
             }
             DragFinish(drop);
-            if (files.empty() || m_updateModalOpen) return 0;
+            if (files.empty() || m_updateModalOpen || m_systemDialogOpen) return 0;
             if (!m_macroSide && !m_flipping) FlipSide();
             ImportMacroFiles(files);
             return 0;
@@ -839,7 +850,8 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_SETCURSOR:
-            if (LOWORD(lParam) == HTCLIENT && (m_hoverId == "rate_edit" || m_editingRate || m_namingProfile)) {
+            if (LOWORD(lParam) == HTCLIENT &&
+                (m_hoverId == "rate_edit" || m_editingRate || m_namingProfile || m_hoverId == "m_search" || m_searchFocused)) {
                 SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
                 return TRUE;
             }

@@ -151,29 +151,43 @@ void MainWindow::SetMacrosEnabled(bool enabled) {
     RequestRender();
 }
 
-void MainWindow::OnMacroRawInput(bool isMouse, uint16_t code, bool isDown) {
-    if (!m_macroEngine) return;
-    // The editor's recorder takes everything while it records; Esc stops its test run
-    if (m_editor && m_editor->HandleRawInput(isMouse, code, isDown)) return;
+bool MainWindow::OnMacroRawInput(bool isMouse, uint16_t code, bool isDown) {
+    if (!m_macroEngine) return false;
+    // The editor's recorder / key-capture consumes raw input so clicker and macro triggers never fire during it
+    if (m_editor && m_editor->HandleRawInput(isMouse, code, isDown)) return true;
     const HotkeyBinding binding{isMouse ? HotkeySource::Mouse : HotkeySource::Keyboard, code};
     if (binding == m_config.settings.macroToggleHotkey) {
         const bool typing = m_editingRate || m_namingProfile || m_searchFocused;
         if (isDown && !typing && !m_updateModalOpen && !m_systemDialogOpen && m_captureKind == CaptureKind::None) {
             SetMacrosEnabled(!m_macrosEnabled);
         }
-        return;
+        return false;
     }
     // Keys of the autoclicker and the kill switch are never macro triggers
-    if (binding == m_config.cps.hotkey || binding == m_config.kps.hotkey || binding == m_config.settings.panicHotkey) return;
-    // The click that brings Cadence to the front arrives before the window is active
+    if (binding == m_config.cps.hotkey || binding == m_config.kps.hotkey || binding == m_config.settings.panicHotkey) return false;
+    // The click that brings any Cadence window (main window, editor, dialog) to the front arrives before WM_ACTIVATEAPP
     if (isMouse && isDown) {
         POINT pt{};
         if (GetCursorPos(&pt)) {
-            const HWND under = WindowFromPoint(pt);
-            if (under && GetAncestor(under, GA_ROOT) == m_hwnd) return;
+            if (const HWND under = WindowFromPoint(pt)) {
+                DWORD pid = 0;
+                GetWindowThreadProcessId(under, &pid);
+                if (pid == GetCurrentProcessId()) return false;
+            }
         }
     }
+    if (isDown) {
+        uint8_t actualMods = 0;
+        if ((GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0) actualMods |= macro::kModCtrl;
+        if ((GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0)   actualMods |= macro::kModShift;
+        if ((GetAsyncKeyState(VK_MENU) & 0x8000) != 0)    actualMods |= macro::kModAlt;
+        if ((GetAsyncKeyState(VK_LWIN) & 0x8000) != 0 || (GetAsyncKeyState(VK_RWIN) & 0x8000) != 0) {
+            actualMods |= macro::kModWin;
+        }
+        m_macroEngine->SyncHeldModifiers(actualMods);
+    }
     m_macroEngine->OnInput(macro::InputEvent{isMouse ? macro::InputDevice::Mouse : macro::InputDevice::Keyboard, code, isDown});
+    return false;
 }
 
 void MainWindow::OnMacroStateChanged() {
@@ -442,7 +456,9 @@ void MainWindow::RenderMacroList(float w, float& y) {
             // Name, badge and status line
             const float x0 = pad + 44.0f;
             const std::wstring name = ShortName(m.name, 28);
-            const float nameW = std::min(m_renderer.MeasureTextWidth(name, TextStyle::BodyMedium), keyRc.left - x0 - 60.0f);
+            const float badgeReserve = (!m.source.empty() ? 46.0f : 16.0f) + (running ? 14.0f : 0.0f);
+            const float nameW = std::min(m_renderer.MeasureTextWidth(name, TextStyle::BodyMedium),
+                                         std::max(16.0f, keyRc.left - x0 - badgeReserve));
             m_renderer.DrawText(name, {x0, top + 7.0f, x0 + nameW + 2.0f, top + 25.0f}, TextStyle::BodyMedium,
                                 m.enabled ? ThemeTokens::kTextPrimary : ThemeTokens::kTextSecondary);
             float bx = x0 + nameW + 8.0f;
@@ -629,6 +645,7 @@ void MainWindow::OpenMacroEditor(std::optional<size_t> index) {
     host.pickPoint  = [this](std::function<void(POINT)> picked, std::function<void()> cancelled) {
         m_hotkeys.BeginGlobalLeftClickCapture([picked](POINT pt, HWND) { picked(pt); }, std::move(cancelled));
     };
+    host.cancelPick = [this]() { m_hotkeys.CancelLeftClickCapture(); };
     m_editor = std::make_unique<MacroEditor>(std::move(host));
     if (!m_editor->Open(m_hInstance, m_iconBig, m_iconSmallIdle, m, isNew, m_config.settings.alwaysOnTop)) {
         m_editor.reset();
@@ -749,7 +766,11 @@ void MainWindow::ShowMacroMenu(size_t index) {
             const int answer = MessageBoxW(m_hwnd, question.c_str(), L"Delete macro", MB_YESNO | MB_DEFBUTTON2 | MB_ICONQUESTION);
             m_systemDialogOpen = false;
             if (answer != IDYES) break;
-            m_macroProject.macros.erase(m_macroProject.macros.begin() + static_cast<std::ptrdiff_t>(i));
+            // Re-resolve by id: the list may have changed during the nested MessageBoxW loop
+            const auto delIt = std::find_if(m_macroProject.macros.begin(), m_macroProject.macros.end(),
+                                            [&](const macro::Macro& m) { return m.id == id; });
+            if (delIt == m_macroProject.macros.end()) break;
+            m_macroProject.macros.erase(delIt);
             ApplyMacroChange();
             break;
         }

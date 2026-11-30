@@ -31,6 +31,7 @@ struct MacroEditorHost {
     std::function<const wchar_t*(const HotkeyBinding&)> reservedBy;
     // The next left click anywhere on screen, for picking a position; the second function is told about Esc
     std::function<void(std::function<void(POINT)>, std::function<void()>)> pickPoint;
+    std::function<void()>                                                  cancelPick;
 };
 
 class MacroEditor {
@@ -47,7 +48,7 @@ public:
     [[nodiscard]] HWND               Hwnd() const noexcept { return m_hwnd; }
     [[nodiscard]] const std::string& MacroId() const noexcept { return m_draft.id; }
     [[nodiscard]] bool               IsDirty() const noexcept { return m_dirty; }
-    [[nodiscard]] bool               Busy() const noexcept { return m_recording || m_countdown > 0 || m_testRunning.load(); }
+    [[nodiscard]] bool               Busy() const noexcept { return m_recording || m_picking || m_countdown > 0 || m_testRunning.load(); }
 
     void BringToFront();
     void SetTopmost(bool topmost);
@@ -146,12 +147,16 @@ private:
     void ShowAddMenu();
     void ShowRecordMenu();
     void ShowRowMenu();
-    void AddAction(macro::Action action);
-    void ModifyMacro(const std::function<bool(macro::Macro&)>& fn);       // undoable
-    void ModifySelected(const std::function<bool(macro::Action&)>& fn); // single selection, undoable
+    bool AddAction(macro::Action action);
+    bool ModifyMacro(const std::function<bool(macro::Macro&)>& fn);       // undoable
+    bool ModifySelected(const std::function<bool(macro::Action&)>& fn); // single selection, undoable
     bool ApplyEdit(const std::function<std::optional<std::vector<macro::ActionPath>>(std::vector<macro::Action>&)>& edit,
                    const wchar_t* refused);
-    void PushUndo();
+    struct Snapshot {
+        macro::Macro                   draft;
+        std::vector<macro::ActionPath> selection;
+    };
+    void PushUndo(Snapshot snap);
     void Undo();
     void Redo();
     void OnChanged();
@@ -165,6 +170,7 @@ private:
     void CopySelection(bool cut);
     void Paste();
     void PickPosition();
+    void CancelPick();
 
     // --- recorder and test run
     void StartRecording();
@@ -202,37 +208,39 @@ private:
     int   m_wheelAccum = 0;
     int   m_listScroll = 0;
     float m_listTop    = 0.0f;
+    float m_listBottom = 0.0f;
     int   m_listRows   = 1;     // rows that fit, from the last frame
 
-    struct Snapshot {
-        macro::Macro                   draft;
-        std::vector<macro::ActionPath> selection;
-    };
     std::vector<Snapshot> m_undo;
     std::vector<Snapshot> m_redo;
+    size_t                m_savedUndoIndex = 0;
+    bool                  m_savedReachable = true;
 
     std::optional<TextEdit> m_edit;
     float                   m_editScroll = 0.0f;
     std::string             m_pendingFocus;   // the field to start editing as soon as it is drawn
 
-    Capture m_capture        = Capture::None;
-    bool    m_captureKeyDown = false; // a non-modifier key went down during the capture
+    Capture m_capture           = Capture::None;
+    bool    m_captureKeyDown    = false; // a non-modifier key went down during the capture
+    bool    m_captureModPressed = false; // a modifier key went down during the capture
+    bool    m_swallowSysChar    = false; // suppresses WM_SYSCHAR / SC_KEYMENU right after Alt+<key> capture
 
     bool                               m_recording = false;
     std::vector<macro::RecordedEvent>  m_recorded;
-    bool                               m_recCtrlDown = false;
     bool                               m_havePos     = false;
     POINT                              m_lastPos{};
 
-    int               m_countdown = 0;
-    std::atomic<bool> m_testRunning{false};
-    std::jthread      m_testThread;
+    int                   m_countdown = 0;
+    std::atomic<bool>     m_testRunning{false};
+    std::atomic<uint64_t> m_testFailedInputs{0};
+    std::jthread          m_testThread;
 
     std::wstring m_toast;
-    bool         m_toastWarn  = false;
-    uint64_t     m_toastUntil = 0;
-    bool         m_dialogOpen = false;
-    bool         m_picking    = false;
+    bool         m_toastWarn    = false;
+    uint64_t     m_toastUntil   = 0;
+    bool         m_dialogOpen   = false;
+    bool         m_picking      = false;
+    uint64_t     m_pickGen      = 0;
     std::wstring m_tip;       // tooltip of the hovered toolbar button, drawn last
     D2D1_RECT_F  m_tipAnchor{};
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true); // callbacks from Cadence check it still exists

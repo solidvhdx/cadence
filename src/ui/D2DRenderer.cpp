@@ -194,6 +194,7 @@ bool D2DRenderer::BeginFrame() {
     if (!m_d2dFactory || !m_hwnd) return false;
     if (!m_rt && !CreateRenderTarget()) return false;
     if (!m_memDc && !CreateBackbuffer()) return false;
+    if (!m_memDc) return false;
 
     const RECT rc{0, 0, static_cast<LONG>(m_widthPx), static_cast<LONG>(m_heightPx)};
     if (FAILED(m_rt->BindDC(m_memDc, &rc))) {

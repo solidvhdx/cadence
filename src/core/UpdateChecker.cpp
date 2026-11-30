@@ -618,7 +618,8 @@ std::expected<void, UpdateError> UpdateChecker::DownloadBinary(const std::string
     uc.dwHostNameLength  = static_cast<DWORD>(-1);
     uc.dwUrlPathLength   = static_cast<DWORD>(-1);
     uc.dwExtraInfoLength = static_cast<DWORD>(-1);
-    if (!WinHttpCrackUrl(wideUrl.c_str(), static_cast<DWORD>(wideUrl.size()), 0, &uc)) {
+    if (!WinHttpCrackUrl(wideUrl.c_str(), static_cast<DWORD>(wideUrl.size()), 0, &uc) ||
+        !uc.lpszHostName || !uc.lpszUrlPath) {
         return Fail(UpdateError::InvalidRequest);
     }
 

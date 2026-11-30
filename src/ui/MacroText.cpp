@@ -99,8 +99,10 @@ std::wstring ActionCountLabel(size_t n) {
 
 std::wstring DurationLabel(double ms) {
     if (!std::isfinite(ms) || ms < 0.0) ms = 0.0;
-    if (ms < 1000.0) return std::format(L"{} ms", static_cast<uint64_t>(std::llround(ms)));
-    if (ms < 60'000.0) {
+    if (ms >= 3.1536e12) return L"> 100 years"; // avoids llround overflow on deeply nested repeat groups
+    const auto roundedMs = static_cast<uint64_t>(std::llround(ms));
+    if (roundedMs < 1000) return std::format(L"{} ms", roundedMs);
+    if (ms < 59'950.0) {
         const double s = ms / 1000.0;
         return s < 10.0 ? std::format(L"{:.2f} s", s) : std::format(L"{:.1f} s", s);
     }

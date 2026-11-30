@@ -104,6 +104,9 @@ void HotkeyManager::CancelCapture() {
 
 void HotkeyManager::BeginGlobalLeftClickCapture(std::function<void(POINT, HWND)> onPicked,
                                                 std::function<void()> onCancelled) {
+    if (m_pickingLeftClick) {
+        CancelLeftClickCapture(); // Notify previous picker (e.g. MacroEditor) so its state never sticks
+    }
     m_pickingLeftClick        = true;
     m_leftClickCallback       = std::move(onPicked);
     m_leftClickCancelCallback = std::move(onCancelled);
@@ -207,10 +210,12 @@ void HotkeyManager::ProcessRawInput(LPARAM lParam) {
             if (flags & RI_MOUSE_RIGHT_BUTTON_UP)   m_callbacks.onRawInput(true, VK_RBUTTON, false);
             if (flags & (RI_MOUSE_WHEEL | RI_MOUSE_HWHEEL)) {
                 const auto delta = static_cast<SHORT>(raw->data.mouse.usButtonData);
-                const uint16_t code = (flags & RI_MOUSE_WHEEL) ? (delta > 0 ? macro::kWheelUp : macro::kWheelDown)
-                                                                : (delta > 0 ? macro::kWheelRight : macro::kWheelLeft);
-                m_callbacks.onRawInput(true, code, true);
-                m_callbacks.onRawInput(true, code, false);
+                if (delta != 0) {
+                    const uint16_t code = (flags & RI_MOUSE_WHEEL) ? (delta > 0 ? macro::kWheelUp : macro::kWheelDown)
+                                                                    : (delta > 0 ? macro::kWheelRight : macro::kWheelLeft);
+                    (void)m_callbacks.onRawInput(true, code, true);
+                    (void)m_callbacks.onRawInput(true, code, false);
+                }
             }
         }
         if (flags & RI_MOUSE_MIDDLE_BUTTON_DOWN) HandleMouseTransition(VK_MBUTTON, true);
@@ -247,13 +252,19 @@ void HotkeyManager::HandleKeyTransition(uint16_t vk, bool isDown) {
             return;
         }
 
-        if (m_callbacks.onRawInput) m_callbacks.onRawInput(false, vk, true);
-        DispatchBinding(HotkeyBinding{HotkeySource::Keyboard, vk}, true);
+        const HotkeyBinding binding{HotkeySource::Keyboard, vk};
+        if (binding == m_panicBinding) {
+            TriggerPanicStop();
+            return;
+        }
+        const bool consumed = m_callbacks.onRawInput && m_callbacks.onRawInput(false, vk, true);
+        if (!consumed) DispatchBinding(binding, true);
     } else {
         m_keyDownState[vk] = false;
         if (!m_capturing) {
-            if (m_callbacks.onRawInput) m_callbacks.onRawInput(false, vk, false);
-            DispatchBinding(HotkeyBinding{HotkeySource::Keyboard, vk}, false);
+            const HotkeyBinding binding{HotkeySource::Keyboard, vk};
+            const bool consumed = m_callbacks.onRawInput && m_callbacks.onRawInput(false, vk, false);
+            if (!consumed) DispatchBinding(binding, false);
         }
     }
 }
@@ -273,8 +284,13 @@ void HotkeyManager::HandleMouseTransition(uint16_t mouseVk, bool isDown) {
     }
 
     if (!m_capturing) {
-        if (m_callbacks.onRawInput) m_callbacks.onRawInput(true, mouseVk, isDown);
-        DispatchBinding(HotkeyBinding{HotkeySource::Mouse, mouseVk}, isDown);
+        const HotkeyBinding binding{HotkeySource::Mouse, mouseVk};
+        if (isDown && binding == m_panicBinding) {
+            TriggerPanicStop();
+            return;
+        }
+        const bool consumed = m_callbacks.onRawInput && m_callbacks.onRawInput(true, mouseVk, isDown);
+        if (!consumed) DispatchBinding(binding, isDown);
     }
 }
 

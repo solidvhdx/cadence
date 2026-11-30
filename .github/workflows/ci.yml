@@ -125,7 +125,7 @@ jobs:
         run: cmake --build build-analyze --config Debug --parallel
 
   release:
-    needs: build-windows
+    needs: [build-windows, sanitizers]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     permissions:
