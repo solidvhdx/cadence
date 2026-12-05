@@ -86,8 +86,8 @@ void MainWindow::RenderCpsControls(float w, float& y) {
         y += 14.0f;
         m_renderer.DrawText(L"CLICK RATE", {pad, y, pad + 140.0f, y + 14.0f}, TextStyle::Caption, ThemeTokens::kTextMuted);
 
-        const D2D1_RECT_F minusRc{w - pad - 52.0f, y, w - pad - 28.0f, y + 22.0f};
-        const D2D1_RECT_F plusRc {w - pad - 24.0f, y, w - pad,        y + 22.0f};
+        const D2D1_RECT_F minusRc{w - pad - 52.0f, y - 2.0f, w - pad - 28.0f, y + 18.0f};
+        const D2D1_RECT_F plusRc {w - pad - 24.0f, y - 2.0f, w - pad,        y + 18.0f};
         m_renderer.FillRoundedRect(minusRc, 5.0f, IsHovered("rate_minus") ? ThemeTokens::kBgElevated : ThemeTokens::kBgRecessed);
         m_renderer.DrawRoundedRect(minusRc, 5.0f, ThemeTokens::kHairlineStrong);
         m_renderer.DrawText(L"−", minusRc, TextStyle::BodyMedium, ThemeTokens::kTextPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);
@@ -112,7 +112,7 @@ void MainWindow::RenderCpsControls(float w, float& y) {
             : (c.displayAsMs ? std::format(L"{:.1f}", intervalMs) : std::format(L"{:.1f}", c.rateCps));
         const std::wstring mainUnit = c.displayAsMs ? L"ms" : L"CPS";
         const std::wstring subMeta  = c.altKeyEnabled
-            ? std::format(L"{:.0f}/s LMB↔{}", c.rateCps * 2.0, FormatVkName(c.altKeyVk))
+            ? std::format(L"{:.0f}/s LMB ↔ {}", c.rateCps * 2.0, FormatVkName(c.altKeyVk))
             : (c.displayAsMs ? std::format(L"{:.1f} CPS", c.rateCps) : std::format(L"{:.1f} ms", intervalMs));
 
         const float measuredValW = std::clamp(m_renderer.MeasureTextWidth(mainVal, TextStyle::MonoHero), 58.0f, 126.0f);
@@ -140,7 +140,7 @@ void MainWindow::RenderCpsControls(float w, float& y) {
             rightMeta = std::format(L"{:.1f} live", m_telemetry.actualRate);
         }
         const bool showFpsHint = s.robloxMode && s.targetFps > 0;
-        m_renderer.DrawText(rightMeta, {w - pad - 134.0f, showFpsHint ? (y + 18.0f) : (y + 28.0f), w - pad, showFpsHint ? (y + 34.0f) : (y + 46.0f)},
+        m_renderer.DrawText(rightMeta, {w - pad - 154.0f, showFpsHint ? (y + 23.0f) : (y + 28.0f), w - pad, showFpsHint ? (y + 37.0f) : (y + 46.0f)},
                             TextStyle::MonoSmall,
                             cpsActive ? ThemeTokens::kEmerald : ThemeTokens::kTextMuted,
                             DWRITE_TEXT_ALIGNMENT_TRAILING);
@@ -150,26 +150,26 @@ void MainWindow::RenderCpsControls(float w, float& y) {
             const std::wstring hint = overSafe
                 ? std::format(L"> {} polling @ {} FPS", safeMax, s.targetFps)
                 : std::format(L"{} FPS safe", s.targetFps);
-            m_renderer.DrawText(hint, {w - pad - 150.0f, y + 34.0f, w - pad, y + 50.0f},
+            m_renderer.DrawText(hint, {w - pad - 160.0f, y + 39.0f, w - pad, y + 53.0f},
                                 TextStyle::Caption,
                                 overSafe ? ThemeTokens::kAmber : ThemeTokens::kEmerald,
                                 DWRITE_TEXT_ALIGNMENT_TRAILING);
         }
 
-        y += 58.0f;
+        y += 60.0f;
         m_mainSliderRc = {pad, y, w - pad, y + 18.0f};
         const float rateT = RateToSliderT(c.rateCps);
         m_renderer.DrawSlider(m_mainSliderRc, rateT, accent, IsHovered("main_slider"), m_dragSlider == DragSlider::MainRate);
         RegisterSlider(m_mainSliderRc, "main_slider", DragSlider::MainRate);
 
-        y += 28.0f;
+        y += 26.0f;
         m_renderer.DrawLine(0.0f, y, w, y, ThemeTokens::kHairline);
     }
 
     // 2. CORE ROWS: Button + Dual-Input Alternate Key
     const float rowH = 42.0f;
     m_renderer.DrawText(L"Button", {pad, y, pad + 82.0f, y + rowH}, TextStyle::Body, ThemeTokens::kTextSecondary);
-    const D2D1_RECT_F btnTrack{w - pad - 208.0f, y + 8.0f, w - pad - 60.0f, y + 34.0f};
+    const D2D1_RECT_F btnTrack{w - pad - 218.0f, y + 8.0f, w - pad - 70.0f, y + 34.0f};
     m_renderer.FillRoundedRect(btnTrack, 7.0f, ThemeTokens::kBgRecessed);
     m_renderer.DrawRoundedRect(btnTrack, 7.0f, ThemeTokens::kHairline);
     const wchar_t* btnNames[3] = {L"Left", L"Right", L"Mid"};
@@ -189,7 +189,7 @@ void MainWindow::RenderCpsControls(float w, float& y) {
     }
 
     // Dual-Input Alternate Key chip (e.g. "↔ F" or "+ Key")
-    const D2D1_RECT_F altRc{w - pad - 54.0f, y + 8.0f, w - pad, y + 34.0f};
+    const D2D1_RECT_F altRc{w - pad - 64.0f, y + 8.0f, w - pad, y + 34.0f};
     const bool recAlt = (m_captureKind == CaptureKind::CpsAltKey);
     const std::wstring altLbl = recAlt ? L"Key…" : (c.altKeyEnabled ? (L"↔ " + FormatVkName(c.altKeyVk)) : L"+ Key");
     if (c.altKeyEnabled || recAlt) {
@@ -572,8 +572,8 @@ void MainWindow::RenderKpsControls(float w, float& y) {
         y += 14.0f;
         m_renderer.DrawText(L"KEY PRESS RATE", {pad, y, pad + 140.0f, y + 14.0f}, TextStyle::Caption, ThemeTokens::kTextMuted);
 
-        const D2D1_RECT_F minusRc{w - pad - 52.0f, y, w - pad - 28.0f, y + 22.0f};
-        const D2D1_RECT_F plusRc {w - pad - 24.0f, y, w - pad,        y + 22.0f};
+        const D2D1_RECT_F minusRc{w - pad - 52.0f, y - 2.0f, w - pad - 28.0f, y + 18.0f};
+        const D2D1_RECT_F plusRc {w - pad - 24.0f, y - 2.0f, w - pad,        y + 18.0f};
         m_renderer.FillRoundedRect(minusRc, 5.0f, IsHovered("rate_minus") ? ThemeTokens::kBgElevated : ThemeTokens::kBgRecessed);
         m_renderer.DrawRoundedRect(minusRc, 5.0f, ThemeTokens::kHairlineStrong);
         m_renderer.DrawText(L"−", minusRc, TextStyle::BodyMedium, ThemeTokens::kTextPrimary, DWRITE_TEXT_ALIGNMENT_CENTER);

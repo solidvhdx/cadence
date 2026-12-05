@@ -373,7 +373,7 @@ void MainWindow::RenderSettingsTab(float w, float& y) {
 
     // 4. Frame-safe timing guard
     const std::wstring fsSub = s.targetFps > 0
-        ? std::format(L"Enforces hold >= {} ms at {} FPS (prevents missed polling frames)", MinFrameHoldMs(s.targetFps), s.targetFps)
+        ? std::format(L"Enforces hold >= {} ms @ {} FPS (no missed polls)", MinFrameHoldMs(s.targetFps), s.targetFps)
         : L"Select 60/120/240 FPS in Roblox Mode to guard hold timing";
     toggleRow(L"Frame-safe timing guard", fsSub.c_str(), s.frameSafeGuard, "set_fsafe", [this]() {
         m_config.settings.frameSafeGuard = !m_config.settings.frameSafeGuard;
