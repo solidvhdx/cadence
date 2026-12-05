@@ -35,16 +35,13 @@ TGM Macro projects (`.tmacroproj`, `.tgm`) and AMC scripts (`.amc`) can be dropp
 
 ## What it does
 
-- **Mouse CPS (0.5 to 500 CPS)**: Left/Right/Middle button, Single/Double/Triple/Custom Burst/Continuous Hold patterns, Dual-Input alternating (`LMB <-> Key`, e.g. `F`), press hold duration, optional Gaussian jitter and Natural drift (smooth tempo wave + brief micro-pauses), Follow Cursor or Locked coordinates (absolute Screen pixels or Window-% client-relative) with Multi-Point rotation (up to 8 spots), click radius, 1-frame UI hover settle, stop-on-mouse-move, and count/duration limits.
-- **Keyboard KPS (0.5 to 500 KPS)**: Single keys, modifier chords (`Ctrl`/`Shift`/`Alt`), multi-key sequences (up to 12 keys), Hold Cycle (hold N ms, pause M ms, repeat), Continuous Hold, and optional Natural drift. Supports both ScanCode and VirtualKey dispatch.
-- **Parallel CPS + KPS**: Optional independent mouse and keyboard channels so both engines can run at the same time with separate hotkeys and a combined `Stop All` control.
-- **Roblox Mode & Frame-Safe Guard**: Optional target FPS indicator (`Off / 60 / 120 / 144 / 240 FPS`) with live frame-safe rate hints, optional Frame-Safe Guard enforcing `Hold >= 1 frame + 2 ms` and `Gap >= 1 frame + 2 ms` for polled input, and one-click Auto-Roblox target lock (desktop `RobloxPlayerBeta.exe` and Microsoft Store Roblox).
-- **Mini-HUD, Audio Cue & Keep-Alive**: Optional click-through, non-activating topmost status pill (`TL / TR / BL / BR`) with live measured CPS/KPS rates, non-blocking start/stop/kill audio ticks, and optional idle Keep-Alive key tap while the target window is focused.
+- **Mouse CPS (0.5 to 500 CPS)**: Left/Right/Middle button, Single/Double/Triple/Custom Burst patterns, press hold duration, optional Gaussian jitter, Follow Cursor or Locked (X, Y) coordinates with a screen picker, and count/duration limits.
+- **Keyboard KPS (0.5 to 500 KPS)**: Single keys, modifier chords (`Ctrl`/`Shift`/`Alt`), or multi-key sequences (up to 12 keys). Supports both ScanCode and VirtualKey dispatch.
 - **Timing**: Uses Windows 11 high-resolution waitable timers (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) combined with a self-calibrated QPC spin guard, Win11 power throttling override, and MMCSS (`Pro Audio`) while active. Sits at 0% CPU when idle.
 - **Global Hotkeys**: Uses Raw Input (`RIDEV_INPUTSINK`) instead of global hooks, so mouse side buttons (`X1`, `X2`, `Middle`) and keyboard keys work without input lag. Synthetic `SendInput` events are filtered out.
 - **Safety**: Automatically stops or arms when the Cadence window is focused/hovered, optional Target-Window Lock so it only fires inside a specific process, plus a global kill hotkey (`F12`).
-- **Telemetry & Profiles**: Live measured CPS/KPS, P99 error, sparkline graph, system tray mode, built-in Roblox presets, global `Ctrl+1..9` profile quick-switching, and JSON profile import/export.
-- **Macros**: Key presses with modifiers, mouse clicks and moves (Screen pixels, Window-% relative, or offset; jump or glide), scrolling, typed text, fixed or random waits, notes and repeat groups that can be nested. Supports keyboard, mouse, and live screen Color Triggers (window-relative or screen pixels, Match/Differ, tolerance, once-per-change, `30 / 60 / 120 Hz` polling, and a live pixel scanner in the editor) alongside Toggle, Hold, On press and On release modes, speed, input-per-second limit and run limit per macro. The editor has undo/redo, copy/paste, a recorder (pauses, click positions, mouse movement) and a test run. Triggers sleep while a Cadence window has focus.
+- **Telemetry & Profiles**: Live measured CPS/KPS, P99 error, sparkline graph, system tray mode, and JSON profile import/export.
+- **Macros**: Key presses with modifiers, mouse clicks, moves (jump or glide), scrolling, typed text, fixed or random waits, notes and repeat groups that can be nested. Triggers run in Toggle, Hold, On press or On release mode, with speed, input-per-second limit and run limit per macro. The editor has undo/redo, copy/paste, a recorder (pauses, click positions, mouse movement) and a test run. Triggers sleep while a Cadence window has focus.
 - **Auto-Updater**: Checks GitHub Releases on startup via native WinHTTP and lets you update and restart in-app, postpone, or ignore updates (can also be toggled in Settings).
 
 ## Default Hotkeys
@@ -55,7 +52,6 @@ TGM Macro projects (`.tmacroproj`, `.tgm`) and AMC scripts (`.amc`) can be dropp
 | Keyboard KPS | `F7` | Hold |
 | Emergency Kill | `F12` | Instant stop (clicker and macros) |
 | Macros on / off | `Home` | Toggle |
-| Quick-switch Profile | `Ctrl+1` to `Ctrl+9` | Slot switch |
 | Record in the macro editor | `Ctrl+F10` | Start / stop |
 
 You can rebind all of these in the UI to any key or mouse button (`Middle`, `X1`, `X2`).

@@ -27,8 +27,8 @@ bool IsRiskyMacroKey(uint16_t vk) noexcept {
 }
 
 bool ProfileUsesRiskyKeys(const Profile& p) noexcept {
-    if (p.mode == OperatingMode::CPS) {
-        return p.cps.altKeyEnabled && IsRiskyMacroKey(p.cps.altKeyVk);
+    if (p.mode != OperatingMode::KPS) {
+        return false; // ActivateProfile only applies the KPS part of KPS profiles
     }
     if (p.kps.inputMode == KeyInputMode::Sequence) {
         return std::any_of(p.kps.sequenceVks.begin(), p.kps.sequenceVks.end(), IsRiskyMacroKey);
@@ -48,24 +48,10 @@ std::wstring DescribeImportedProfile(const Profile& p, bool risky) {
     std::wstring text = L"Name: " + name + L"\n";
     if (p.mode == OperatingMode::CPS) {
         static constexpr const wchar_t* kButtons[] = {L"Left", L"Right", L"Middle"};
-        if (p.cps.pattern == ClickPattern::ContinuousHold) {
-            text += std::format(L"Mode: Mouse continuous hold ({} button)\n",
-                                kButtons[std::min<size_t>(static_cast<size_t>(p.cps.button), 2)]);
-        } else {
-            text += std::format(L"Mode: Mouse, {:.1f} clicks per second ({} button)\n",
-                                p.cps.rateCps, kButtons[std::min<size_t>(static_cast<size_t>(p.cps.button), 2)]);
-        }
-        if (p.cps.altKeyEnabled) {
-            text += L"Dual-input alternate key: " + FormatVkName(p.cps.altKeyVk) + L"\n";
-        }
+        text += std::format(L"Mode: Mouse, {:.1f} clicks per second ({} button)\n",
+                            p.cps.rateCps, kButtons[std::min<size_t>(static_cast<size_t>(p.cps.button), 2)]);
     } else {
-        if (p.kps.inputMode == KeyInputMode::HoldCycle) {
-            text += std::format(L"Mode: Keyboard hold cycle ({} ms hold / {} ms gap)\n", p.kps.holdCycleMs, p.kps.gapCycleMs);
-        } else if (p.kps.inputMode == KeyInputMode::ContinuousHold) {
-            text += L"Mode: Keyboard continuous hold\n";
-        } else {
-            text += std::format(L"Mode: Keyboard, {:.1f} presses per second\n", p.kps.rateKps);
-        }
+        text += std::format(L"Mode: Keyboard, {:.1f} presses per second\n", p.kps.rateKps);
         std::wstring keys;
         if (p.kps.inputMode == KeyInputMode::Sequence) {
             for (size_t i = 0; i < p.kps.sequenceVks.size(); ++i) {
@@ -103,8 +89,8 @@ void MainWindow::RenderProfilePopover() {
     m_profileScroll = std::clamp(m_profileScroll, 0, maxScroll);
 
     const float popH = static_cast<float>(visRows) * rowH + footerH;
-    const float popLeft = std::clamp(m_profileBtnLeft, 72.0f, m_widthDip - 262.0f);
-    const D2D1_RECT_F rc{popLeft, 38.0f, popLeft + 250.0f, 38.0f + popH};
+    const float popLeft = std::clamp(m_profileBtnLeft, 88.0f, m_widthDip - 236.0f);
+    const D2D1_RECT_F rc{popLeft, 38.0f, popLeft + 222.0f, 38.0f + popH};
 
     m_renderer.FillRoundedRect({rc.left, rc.top + 4.0f, rc.right, rc.bottom + 6.0f}, 9.0f, HexColor(0x000000, 0.45f));
     m_renderer.FillRoundedRect(rc, 9.0f, ThemeTokens::kBgPopover);
@@ -125,29 +111,13 @@ void MainWindow::RenderProfilePopover() {
                                        active ? HexColor(0xFFFFFF, 0.08f) : HexColor(0xFFFFFF, 0.04f));
         }
 
-        const float slotW = (p.quickSlot >= 1 && p.quickSlot <= 9) ? 28.0f : 0.0f;
-        const float tagW  = p.robloxTarget ? 34.0f : 0.0f;
-        m_renderer.DrawText(Utf8ToWide(p.name), {r.left + 8.0f, r.top, r.right - 52.0f - slotW - tagW, r.bottom},
+        m_renderer.DrawText(Utf8ToWide(p.name), {r.left + 8.0f, r.top, r.right - 52.0f, r.bottom},
                             TextStyle::Body, active ? ThemeTokens::kTextPrimary : ThemeTokens::kTextSecondary);
-        float rx = r.right;
-        if (slotW > 0.0f) {
-            const D2D1_RECT_F slotRc{rx - slotW, r.top + 4.0f, rx - 2.0f, r.bottom - 4.0f};
-            m_renderer.FillRoundedRect(slotRc, 4.0f, ThemeTokens::kBgKeycap);
-            m_renderer.DrawText(std::format(L"^{}", p.quickSlot), slotRc, TextStyle::Caption, ThemeTokens::kTextMuted,
-                                DWRITE_TEXT_ALIGNMENT_CENTER);
-            rx -= (slotW + 2.0f);
-        }
-        if (tagW > 0.0f) {
-            const D2D1_RECT_F tagRc{rx - tagW, r.top + 5.0f, rx - 2.0f, r.bottom - 5.0f};
-            m_renderer.FillRoundedRect(tagRc, 3.0f, HexColor(0x10B981, 0.16f));
-            m_renderer.DrawText(L"RBLX", tagRc, TextStyle::Caption, ThemeTokens::kEmerald, DWRITE_TEXT_ALIGNMENT_CENTER);
-            rx -= (tagW + 2.0f);
-        }
         const std::wstring pMeta = std::format(L"{:.0f} {}",
             (p.mode == OperatingMode::CPS) ? p.cps.rateCps : p.kps.rateKps,
             p.mode == OperatingMode::CPS ? L"CPS" : L"KPS");
         m_renderer.DrawText(pMeta,
-                            {rx - 48.0f, r.top, rx, r.bottom}, TextStyle::MonoSmall, ThemeTokens::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
+                            {r.right - 56.0f, r.top, r.right, r.bottom}, TextStyle::MonoSmall, ThemeTokens::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
 
         RegisterHit(r, id, [this, pid = p.id]() {
             m_profiles->ActivateProfile(pid);

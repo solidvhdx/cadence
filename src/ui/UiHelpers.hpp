@@ -60,23 +60,12 @@ inline constexpr float kFlipDurationMs = 560.0f;
 
 [[nodiscard]] inline std::wstring PatternLabel(ClickPattern p) {
     switch (p) {
-        case ClickPattern::Single:         return L"Single";
-        case ClickPattern::Double:         return L"Double";
-        case ClickPattern::TripleBurst:    return L"Triple burst";
-        case ClickPattern::CustomBurst:    return L"Custom burst";
-        case ClickPattern::ContinuousHold: return L"Hold";
+        case ClickPattern::Single:      return L"Single";
+        case ClickPattern::Double:      return L"Double";
+        case ClickPattern::TripleBurst: return L"Triple burst";
+        case ClickPattern::CustomBurst: return L"Custom burst";
     }
     return L"Single";
-}
-
-[[nodiscard]] inline const wchar_t* HudCornerLabel(HudCorner c) noexcept {
-    switch (c) {
-        case HudCorner::TopLeft:     return L"TL";
-        case HudCorner::TopRight:    return L"TR";
-        case HudCorner::BottomLeft:  return L"BL";
-        case HudCorner::BottomRight: return L"BR";
-    }
-    return L"TR";
 }
 
 [[nodiscard]] inline std::wstring LimitLabel(RepeatLimitMode m) {

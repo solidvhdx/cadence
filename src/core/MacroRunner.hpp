@@ -16,13 +16,6 @@ struct ScreenPoint {
     int32_t y = 0;
 };
 
-struct WindowRect {
-    int32_t left   = 0;
-    int32_t top    = 0;
-    int32_t width  = 0;
-    int32_t height = 0;
-};
-
 // Receives a running macro's input. Implementations remember what they hold down, so ReleaseAll() can let go.
 class InputSink {
 public:
@@ -34,7 +27,6 @@ public:
     virtual bool Key(uint16_t vk, bool down, bool scanCode)         = 0;
     virtual bool Char(char32_t ch)                                  = 0; // one Unicode character, down and up
     [[nodiscard]] virtual std::optional<ScreenPoint> CursorPos()    = 0;
-    [[nodiscard]] virtual std::optional<WindowRect>  ForegroundClientRect() { return std::nullopt; }
     virtual void ReleaseAll()                                       = 0;
 };
 
@@ -75,7 +67,6 @@ private:
     bool RunButton(const MouseButtonAction& a);
     bool RunKey(const KeyAction& a);
     bool RunText(const TextAction& a);
-    [[nodiscard]] ScreenPoint ResolveAbsolute(int32_t fallbackX, int32_t fallbackY, bool windowRelative, double xPct, double yPct);
 
     bool WaitMs(double ms);          // scaled by the macro's speed
     bool YieldIfIdle(int64_t deadlineBefore);

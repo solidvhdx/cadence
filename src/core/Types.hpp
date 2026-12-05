@@ -22,54 +22,16 @@ enum class MouseButton : uint8_t {
 };
 
 enum class ClickPattern : uint8_t {
-    Single         = 0,
-    Double         = 1,
-    TripleBurst    = 2,
-    CustomBurst    = 3,
-    ContinuousHold = 4
+    Single      = 0,
+    Double      = 1,
+    TripleBurst = 2,
+    CustomBurst = 3
 };
 
 enum class CursorMode : uint8_t {
     FollowCursor = 0,
     LockedPoint  = 1
 };
-
-enum class CoordSpace : uint8_t {
-    Screen         = 0,
-    WindowRelative = 1
-};
-
-enum class HudCorner : uint8_t {
-    TopLeft     = 0,
-    TopRight    = 1,
-    BottomLeft  = 2,
-    BottomRight = 3
-};
-
-struct ClickPoint {
-    int32_t x    = 960;
-    int32_t y    = 540;
-    double  xPct = 0.5;
-    double  yPct = 0.5;
-};
-
-inline constexpr std::size_t kMaxClickPoints = 8;
-
-[[nodiscard]] constexpr uint32_t SanitizeTargetFps(uint32_t fps) noexcept {
-    if (fps == 60 || fps == 120 || fps == 144 || fps == 240) return fps;
-    return 0;
-}
-
-[[nodiscard]] constexpr uint32_t MinFrameHoldMs(uint32_t fps) noexcept {
-    if (fps == 0) return 1;
-    return (1000u + fps - 1u) / fps + 2u; // >= 1 full frame + 2 ms safety margin
-}
-
-[[nodiscard]] constexpr uint32_t SafeMaxPollingRate(uint32_t fps) noexcept {
-    if (fps == 0) return 500;
-    const uint32_t minCycleMs = 2u * MinFrameHoldMs(fps);
-    return minCycleMs > 0 ? (1000u / minCycleMs) : 500u;
-}
 
 enum class ActivationMode : uint8_t {
     Toggle = 0,
@@ -83,10 +45,8 @@ enum class RepeatLimitMode : uint8_t {
 };
 
 enum class KeyInputMode : uint8_t {
-    SingleOrChord  = 0,
-    Sequence       = 1,
-    HoldCycle      = 2, // Repeated hold + release gap (e.g. ProximityPrompt)
-    ContinuousHold = 3  // Holds key down continuously until stopped
+    SingleOrChord = 0,
+    Sequence      = 1
 };
 
 enum class KeyDispatchMethod : uint8_t {
@@ -115,57 +75,46 @@ struct HotkeyBinding {
 };
 
 struct CpsConfig {
-    double                  rateCps           = 14.5;
-    bool                    displayAsMs       = false;
-    MouseButton             button            = MouseButton::Left;
-    bool                    altKeyEnabled     = false; // Dual-Input: alternates mouse click with altKeyVk
-    uint16_t                altKeyVk          = 'F';
-    ClickPattern            pattern           = ClickPattern::Single;
-    uint32_t                burstCount        = 3;
-    uint32_t                burstCooldownMs   = 120;
-    uint32_t                holdDurationMs    = 20;
-    bool                    jitterEnabled     = true;
-    double                  jitterMs          = 5.0;
-    bool                    naturalRhythm     = false; // Optional organic tempo drift + brief micro-pauses
-    ActivationMode          activation        = ActivationMode::Toggle;
-    HotkeyBinding           hotkey            = {HotkeySource::Keyboard, VK_F6};
-    CursorMode              cursorMode        = CursorMode::FollowCursor;
-    CoordSpace              coordSpace        = CoordSpace::Screen;
-    int32_t                 lockX             = 960;
-    int32_t                 lockY             = 540;
-    std::vector<ClickPoint> lockPoints        = {};    // Up to kMaxClickPoints; empty falls back to (lockX, lockY)
-    uint32_t                clickRadiusPx     = 0;     // Optional spatial jitter radius (0..20 px)
-    bool                    lockedMicroWiggle = true;  // Subtle +-1px relative nudge for game UIs (e.g. Roblox GuiButton)
-    bool                    hoverSettle       = true;  // 1-frame settle after Move before Down in Locked mode
-    bool                    stopOnMouseMove   = false; // Auto-stop if user moves mouse manually in Locked mode
-    RepeatLimitMode         limitMode         = RepeatLimitMode::Unlimited;
-    uint32_t                limitValue        = 500;
+    double          rateCps         = 14.5;
+    bool            displayAsMs     = false;
+    MouseButton     button          = MouseButton::Left;
+    ClickPattern    pattern         = ClickPattern::Single;
+    uint32_t        burstCount      = 3;
+    uint32_t        burstCooldownMs = 120;
+    uint32_t        holdDurationMs  = 20;
+    bool            jitterEnabled   = true;
+    double          jitterMs        = 5.0;
+    ActivationMode  activation      = ActivationMode::Toggle;
+    HotkeyBinding   hotkey          = {HotkeySource::Keyboard, VK_F6};
+    CursorMode      cursorMode        = CursorMode::FollowCursor;
+    int32_t         lockX             = 960;
+    int32_t         lockY             = 540;
+    bool            lockedMicroWiggle = true;  // Subtle +-1px relative nudge for game UIs (e.g. Roblox GuiButton)
+    RepeatLimitMode limitMode         = RepeatLimitMode::Unlimited;
+    uint32_t        limitValue        = 500;
 };
 
 // Maximum keys in a KPS sequence (enforced by the UI and when loading configs / imported profiles)
 inline constexpr std::size_t kMaxSequenceKeys = 12;
 
 struct KpsConfig {
-    double                rateKps         = 10.0;
-    bool                  displayAsMs     = false;
-    KeyInputMode          inputMode       = KeyInputMode::SingleOrChord;
-    uint16_t              targetVk        = 'E';
-    bool                  modCtrl         = false;
-    bool                  modShift        = false;
-    bool                  modAlt          = false;
-    std::vector<uint16_t> sequenceVks     = {'1', '2', '3', 'E'};
-    uint32_t              pressDurationMs = 30;
-    uint32_t              holdCycleMs     = 600;   // HoldCycle mode: hold time per cycle (20..60000 ms)
-    uint32_t              gapCycleMs      = 100;   // HoldCycle mode: release gap per cycle (10..60000 ms)
-    bool                  jitterEnabled   = true;
-    double                jitterMs        = 6.0;
-    bool                  naturalRhythm   = false; // Optional organic tempo drift + brief micro-pauses
-    KeyDispatchMethod     dispatchMethod  = KeyDispatchMethod::ScanCode;
-    ActivationMode        activation      = ActivationMode::Hold;
-    HotkeyBinding         hotkey          = {HotkeySource::Keyboard, VK_F7};
-    bool                  releaseOnStop   = true;
-    RepeatLimitMode       limitMode       = RepeatLimitMode::Unlimited;
-    uint32_t              limitValue      = 200;
+    double            rateKps         = 10.0;
+    bool              displayAsMs     = false;
+    KeyInputMode      inputMode       = KeyInputMode::SingleOrChord;
+    uint16_t          targetVk        = 'E';
+    bool              modCtrl         = false;
+    bool              modShift        = false;
+    bool              modAlt          = false;
+    std::vector<uint16_t> sequenceVks = {'1', '2', '3', 'E'};
+    uint32_t          pressDurationMs = 30;
+    bool              jitterEnabled   = true;
+    double            jitterMs        = 6.0;
+    KeyDispatchMethod dispatchMethod  = KeyDispatchMethod::ScanCode;
+    ActivationMode    activation      = ActivationMode::Hold;
+    HotkeyBinding     hotkey          = {HotkeySource::Keyboard, VK_F7};
+    bool              releaseOnStop   = true;
+    RepeatLimitMode   limitMode       = RepeatLimitMode::Unlimited;
+    uint32_t          limitValue      = 200;
 };
 
 struct GlobalSettings {
@@ -174,18 +123,7 @@ struct GlobalSettings {
     bool          mmcssPriority        = true;  // AvSetMmThreadCharacteristicsW("Pro Audio") while active
     bool          stopOnSelfFocus      = true;  // Never click / auto-stop when Cadence window is focused
     bool          targetWindowLock     = false; // Only click/press while targetProcessName is foreground
-    bool          targetAutoRoblox     = false; // Matches RobloxPlayerBeta.exe and MS-Store Roblox automatically
     std::string   targetProcessName    = "";    // e.g. "RobloxPlayerBeta.exe"
-    bool          robloxMode           = false; // Compact Roblox bar, FPS safe hints & UI hover defaults
-    uint32_t      targetFps            = 60;    // 0 (Off), 60, 120, 144, or 240
-    bool          frameSafeGuard       = false; // Enforces hold & gap >= 1 frame when Roblox Mode + targetFps > 0
-    bool          parallelCpsKps       = false; // Allows CPS and KPS channels to run simultaneously
-    bool          miniHudEnabled       = false; // Click-through topmost status pill overlay
-    HudCorner     miniHudCorner        = HudCorner::TopRight;
-    bool          audioTickEnabled     = false; // Subtle non-blocking cue on start/stop/kill
-    bool          keepAliveEnabled     = false; // Periodic idle tap while target window is focused
-    uint32_t      keepAliveIntervalMin = 12;    // Minutes between keep-alive taps (1..60)
-    uint16_t      keepAliveVk          = VK_SPACE;
     bool          minimizeToTray       = true;
     bool          alwaysOnTop          = false;
     bool          checkForUpdates      = true;  // Check GitHub Releases for new versions on startup
@@ -198,11 +136,9 @@ struct GlobalSettings {
 struct Profile {
     std::string   id;
     std::string   name;
-    OperatingMode mode         = OperatingMode::CPS;
+    OperatingMode mode = OperatingMode::CPS;
     CpsConfig     cps{};
     KpsConfig     kps{};
-    bool          robloxTarget = false; // Automatically arms Roblox target lock when activated
-    uint8_t       quickSlot    = 0;     // 0 = none, 1..9 = Ctrl+1..9 quick switch
 };
 
 struct AppConfig {

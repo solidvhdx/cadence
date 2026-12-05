@@ -64,44 +64,23 @@ HotkeyBinding ReadHotkey(const JsonObject& obj, const std::string& key, HotkeyBi
 }
 
 std::string WriteCps(const CpsConfig& c) {
-    std::string pts = "[";
-    const size_t nPts = std::min(c.lockPoints.size(), kMaxClickPoints);
-    for (size_t i = 0; i < nPts; ++i) {
-        if (i > 0) pts += ",";
-        const auto& p = c.lockPoints[i];
-        double xp = std::isfinite(p.xPct) ? std::clamp(p.xPct, 0.0, 1.0) : 0.5;
-        double yp = std::isfinite(p.yPct) ? std::clamp(p.yPct, 0.0, 1.0) : 0.5;
-        if (xp == 0.0) xp = 0.0;
-        if (yp == 0.0) yp = 0.0;
-        pts += std::format(R"({{"x":{},"y":{},"xPct":{:.4f},"yPct":{:.4f}}})", p.x, p.y, xp, yp);
-    }
-    pts += "]";
-
     return std::format(
-        R"({{"rateCps":{:.2f},"displayAsMs":{},"button":{},"altKeyEnabled":{},"altKeyVk":{},"pattern":{},"burstCount":{},"burstCooldownMs":{},"holdDurationMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"naturalRhythm":{},"activation":{},"hotkey":{},"cursorMode":{},"coordSpace":{},"lockX":{},"lockY":{},"lockPoints":{},"clickRadiusPx":{},"lockedMicroWiggle":{},"hoverSettle":{},"stopOnMouseMove":{},"limitMode":{},"limitValue":{}}})",
+        R"({{"rateCps":{:.2f},"displayAsMs":{},"button":{},"pattern":{},"burstCount":{},"burstCooldownMs":{},"holdDurationMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"activation":{},"hotkey":{},"cursorMode":{},"lockX":{},"lockY":{},"lockedMicroWiggle":{},"limitMode":{},"limitValue":{}}})",
         c.rateCps,
         c.displayAsMs ? "true" : "false",
         static_cast<int>(c.button),
-        c.altKeyEnabled ? "true" : "false",
-        c.altKeyVk,
         static_cast<int>(c.pattern),
         c.burstCount,
         c.burstCooldownMs,
         c.holdDurationMs,
         c.jitterEnabled ? "true" : "false",
         c.jitterMs,
-        c.naturalRhythm ? "true" : "false",
         static_cast<int>(c.activation),
         WriteHotkey(c.hotkey),
         static_cast<int>(c.cursorMode),
-        static_cast<int>(c.coordSpace),
         c.lockX,
         c.lockY,
-        pts,
-        c.clickRadiusPx,
         c.lockedMicroWiggle ? "true" : "false",
-        c.hoverSettle ? "true" : "false",
-        c.stopOnMouseMove ? "true" : "false",
         static_cast<int>(c.limitMode),
         c.limitValue
     );
@@ -111,46 +90,20 @@ void ReadCps(const JsonObject& o, CpsConfig& c) {
     c.rateCps           = std::clamp(GetNum<double>(o, "rateCps", c.rateCps), 0.5, 500.0);
     c.displayAsMs       = GetBool(o, "displayAsMs", c.displayAsMs);
     c.button            = static_cast<MouseButton>(std::clamp(GetNum<int>(o, "button", 0), 0, 2));
-    c.altKeyEnabled     = GetBool(o, "altKeyEnabled", c.altKeyEnabled);
-    if (const int altVk = GetNum<int>(o, "altKeyVk", c.altKeyVk); altVk >= 1 && altVk <= 254) {
-        c.altKeyVk = static_cast<uint16_t>(altVk);
-    }
-    c.pattern           = static_cast<ClickPattern>(std::clamp(GetNum<int>(o, "pattern", 0), 0, 4));
+    c.pattern           = static_cast<ClickPattern>(std::clamp(GetNum<int>(o, "pattern", 0), 0, 3));
     c.burstCount        = std::clamp(GetNum<uint32_t>(o, "burstCount", c.burstCount), 2u, 20u);
     c.burstCooldownMs   = std::clamp(GetNum<uint32_t>(o, "burstCooldownMs", c.burstCooldownMs), 10u, 5000u);
     c.holdDurationMs    = std::clamp(GetNum<uint32_t>(o, "holdDurationMs", c.holdDurationMs), 1u, 250u);
     c.jitterEnabled     = GetBool(o, "jitterEnabled", c.jitterEnabled);
     c.jitterMs          = std::clamp(GetNum<double>(o, "jitterMs", c.jitterMs), 0.5, 50.0);
-    c.naturalRhythm     = GetBool(o, "naturalRhythm", c.naturalRhythm);
     c.activation        = static_cast<ActivationMode>(std::clamp(GetNum<int>(o, "activation", 0), 0, 1));
     c.hotkey            = ReadHotkey(o, "hotkey", c.hotkey);
     c.cursorMode        = static_cast<CursorMode>(std::clamp(GetNum<int>(o, "cursorMode", 0), 0, 1));
-    c.coordSpace        = static_cast<CoordSpace>(std::clamp(GetNum<int>(o, "coordSpace", 0), 0, 1));
     // Keep coordinates far inside int32 range so screen-space math can never overflow
     constexpr int32_t kCoordLimit = 1'000'000;
     c.lockX             = std::clamp(GetNum<int32_t>(o, "lockX", c.lockX), -kCoordLimit, kCoordLimit);
     c.lockY             = std::clamp(GetNum<int32_t>(o, "lockY", c.lockY), -kCoordLimit, kCoordLimit);
-    if (auto it = o.find("lockPoints"); it != o.end() && it->second.IsArray()) {
-        std::vector<ClickPoint> pts;
-        for (const auto& item : it->second.AsArray()) {
-            if (pts.size() >= kMaxClickPoints) break;
-            if (!item.IsObject()) continue;
-            const auto& po = item.AsObject();
-            ClickPoint pt{};
-            pt.x    = std::clamp(GetNum<int32_t>(po, "x", c.lockX), -kCoordLimit, kCoordLimit);
-            pt.y    = std::clamp(GetNum<int32_t>(po, "y", c.lockY), -kCoordLimit, kCoordLimit);
-            pt.xPct = std::clamp(GetNum<double>(po, "xPct", 0.5), 0.0, 1.0);
-            pt.yPct = std::clamp(GetNum<double>(po, "yPct", 0.5), 0.0, 1.0);
-            if (pt.xPct == 0.0) pt.xPct = 0.0;
-            if (pt.yPct == 0.0) pt.yPct = 0.0;
-            pts.push_back(pt);
-        }
-        c.lockPoints = std::move(pts);
-    }
-    c.clickRadiusPx     = std::clamp(GetNum<uint32_t>(o, "clickRadiusPx", c.clickRadiusPx), 0u, 20u);
     c.lockedMicroWiggle = GetBool(o, "lockedMicroWiggle", c.lockedMicroWiggle);
-    c.hoverSettle       = GetBool(o, "hoverSettle", c.hoverSettle);
-    c.stopOnMouseMove   = GetBool(o, "stopOnMouseMove", c.stopOnMouseMove);
     c.limitMode         = static_cast<RepeatLimitMode>(std::clamp(GetNum<int>(o, "limitMode", 0), 0, 2));
     c.limitValue        = std::clamp(GetNum<uint32_t>(o, "limitValue", c.limitValue), 1u, 1000000u);
 }
@@ -164,7 +117,7 @@ std::string WriteKps(const KpsConfig& k) {
     seq += "]";
 
     return std::format(
-        R"({{"rateKps":{:.2f},"displayAsMs":{},"inputMode":{},"targetVk":{},"modCtrl":{},"modShift":{},"modAlt":{},"sequenceVks":{},"pressDurationMs":{},"holdCycleMs":{},"gapCycleMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"naturalRhythm":{},"dispatchMethod":{},"activation":{},"hotkey":{},"releaseOnStop":{},"limitMode":{},"limitValue":{}}})",
+        R"({{"rateKps":{:.2f},"displayAsMs":{},"inputMode":{},"targetVk":{},"modCtrl":{},"modShift":{},"modAlt":{},"sequenceVks":{},"pressDurationMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"dispatchMethod":{},"activation":{},"hotkey":{},"releaseOnStop":{},"limitMode":{},"limitValue":{}}})",
         k.rateKps,
         k.displayAsMs ? "true" : "false",
         static_cast<int>(k.inputMode),
@@ -174,11 +127,8 @@ std::string WriteKps(const KpsConfig& k) {
         k.modAlt ? "true" : "false",
         seq,
         k.pressDurationMs,
-        k.holdCycleMs,
-        k.gapCycleMs,
         k.jitterEnabled ? "true" : "false",
         k.jitterMs,
-        k.naturalRhythm ? "true" : "false",
         static_cast<int>(k.dispatchMethod),
         static_cast<int>(k.activation),
         WriteHotkey(k.hotkey),
@@ -191,7 +141,7 @@ std::string WriteKps(const KpsConfig& k) {
 void ReadKps(const JsonObject& o, KpsConfig& k) {
     k.rateKps         = std::clamp(GetNum<double>(o, "rateKps", k.rateKps), 0.5, 500.0);
     k.displayAsMs     = GetBool(o, "displayAsMs", k.displayAsMs);
-    k.inputMode       = static_cast<KeyInputMode>(std::clamp(GetNum<int>(o, "inputMode", 0), 0, 3));
+    k.inputMode       = static_cast<KeyInputMode>(std::clamp(GetNum<int>(o, "inputMode", 0), 0, 1));
     k.targetVk        = static_cast<uint16_t>(std::clamp(GetNum<int>(o, "targetVk", k.targetVk), 1, 254));
     k.modCtrl         = GetBool(o, "modCtrl", k.modCtrl);
     k.modShift        = GetBool(o, "modShift", k.modShift);
@@ -209,11 +159,8 @@ void ReadKps(const JsonObject& o, KpsConfig& k) {
         if (!seq.empty()) k.sequenceVks = std::move(seq);
     }
     k.pressDurationMs = std::clamp(GetNum<uint32_t>(o, "pressDurationMs", k.pressDurationMs), 1u, 500u);
-    k.holdCycleMs     = std::clamp(GetNum<uint32_t>(o, "holdCycleMs", k.holdCycleMs), 20u, 60000u);
-    k.gapCycleMs      = std::clamp(GetNum<uint32_t>(o, "gapCycleMs", k.gapCycleMs), 10u, 60000u);
     k.jitterEnabled   = GetBool(o, "jitterEnabled", k.jitterEnabled);
     k.jitterMs        = std::clamp(GetNum<double>(o, "jitterMs", k.jitterMs), 0.5, 50.0);
-    k.naturalRhythm   = GetBool(o, "naturalRhythm", k.naturalRhythm);
     k.dispatchMethod  = static_cast<KeyDispatchMethod>(std::clamp(GetNum<int>(o, "dispatchMethod", 0), 0, 1));
     k.activation      = static_cast<ActivationMode>(std::clamp(GetNum<int>(o, "activation", 1), 0, 1));
     k.hotkey          = ReadHotkey(o, "hotkey", k.hotkey);
@@ -224,24 +171,20 @@ void ReadKps(const JsonObject& o, KpsConfig& k) {
 
 std::string WriteProfileObj(const Profile& p) {
     return std::format(
-        R"({{"id":{},"name":{},"mode":{},"cps":{},"kps":{},"robloxTarget":{},"quickSlot":{}}})",
+        R"({{"id":{},"name":{},"mode":{},"cps":{},"kps":{}}})",
         EscapeJson(p.id),
         EscapeJson(p.name),
         static_cast<int>(p.mode),
         WriteCps(p.cps),
-        WriteKps(p.kps),
-        p.robloxTarget ? "true" : "false",
-        p.quickSlot
+        WriteKps(p.kps)
     );
 }
 
 bool ReadProfileObj(const JsonObject& o, Profile& p) {
-    p.id           = GetStr(o, "id", "");
-    p.name         = GetStr(o, "name", "Unnamed");
+    p.id   = GetStr(o, "id", "");
+    p.name = GetStr(o, "name", "Unnamed");
     if (p.id.empty()) p.id = p.name;
-    p.mode         = static_cast<OperatingMode>(std::clamp(GetNum<int>(o, "mode", 0), 0, 1));
-    p.robloxTarget = GetBool(o, "robloxTarget", false);
-    p.quickSlot    = static_cast<uint8_t>(std::clamp(GetNum<int>(o, "quickSlot", 0), 0, 9));
+    p.mode = static_cast<OperatingMode>(std::clamp(GetNum<int>(o, "mode", 0), 0, 1));
     if (auto it = o.find("cps"); it != o.end() && it->second.IsObject()) ReadCps(it->second.AsObject(), p.cps);
     if (auto it = o.find("kps"); it != o.end() && it->second.IsObject()) ReadKps(it->second.AsObject(), p.kps);
     return true;
@@ -280,24 +223,13 @@ std::filesystem::path ConfigManager::DefaultConfigPath() {
 std::string ConfigManager::Serialize(const AppConfig& config) {
     const auto& s = config.settings;
     std::string settingsJson = std::format(
-        R"({{"hybridQpcTimer":{},"disablePowerThrottle":{},"mmcssPriority":{},"stopOnSelfFocus":{},"targetWindowLock":{},"targetAutoRoblox":{},"targetProcessName":{},"robloxMode":{},"targetFps":{},"frameSafeGuard":{},"parallelCpsKps":{},"miniHudEnabled":{},"miniHudCorner":{},"audioTickEnabled":{},"keepAliveEnabled":{},"keepAliveIntervalMin":{},"keepAliveVk":{},"minimizeToTray":{},"alwaysOnTop":{},"checkForUpdates":{},"panicHotkey":{},"macrosOnStart":{},"macroToggleHotkey":{},"showMacros":{}}})",
+        R"({{"hybridQpcTimer":{},"disablePowerThrottle":{},"mmcssPriority":{},"stopOnSelfFocus":{},"targetWindowLock":{},"targetProcessName":{},"minimizeToTray":{},"alwaysOnTop":{},"checkForUpdates":{},"panicHotkey":{},"macrosOnStart":{},"macroToggleHotkey":{},"showMacros":{}}})",
         s.hybridQpcTimer ? "true" : "false",
         s.disablePowerThrottle ? "true" : "false",
         s.mmcssPriority ? "true" : "false",
         s.stopOnSelfFocus ? "true" : "false",
         s.targetWindowLock ? "true" : "false",
-        s.targetAutoRoblox ? "true" : "false",
         EscapeJson(s.targetProcessName),
-        s.robloxMode ? "true" : "false",
-        SanitizeTargetFps(s.targetFps),
-        s.frameSafeGuard ? "true" : "false",
-        s.parallelCpsKps ? "true" : "false",
-        s.miniHudEnabled ? "true" : "false",
-        static_cast<int>(s.miniHudCorner),
-        s.audioTickEnabled ? "true" : "false",
-        s.keepAliveEnabled ? "true" : "false",
-        s.keepAliveIntervalMin,
-        s.keepAliveVk,
         s.minimizeToTray ? "true" : "false",
         s.alwaysOnTop ? "true" : "false",
         s.checkForUpdates ? "true" : "false",
@@ -354,19 +286,7 @@ bool ConfigManager::Deserialize(const std::string& jsonText, AppConfig& outConfi
         outConfig.settings.mmcssPriority        = GetBool(so, "mmcssPriority", true);
         outConfig.settings.stopOnSelfFocus      = GetBool(so, "stopOnSelfFocus", true);
         outConfig.settings.targetWindowLock     = GetBool(so, "targetWindowLock", false);
-        outConfig.settings.targetAutoRoblox     = GetBool(so, "targetAutoRoblox", false);
         outConfig.settings.targetProcessName    = GetStr(so, "targetProcessName", "");
-        outConfig.settings.robloxMode           = GetBool(so, "robloxMode", false);
-        outConfig.settings.targetFps            = SanitizeTargetFps(GetNum<uint32_t>(so, "targetFps", 60u));
-        outConfig.settings.frameSafeGuard       = GetBool(so, "frameSafeGuard", false);
-        outConfig.settings.parallelCpsKps       = GetBool(so, "parallelCpsKps", false);
-        outConfig.settings.miniHudEnabled       = GetBool(so, "miniHudEnabled", false);
-        outConfig.settings.miniHudCorner        = static_cast<HudCorner>(std::clamp(GetNum<int>(so, "miniHudCorner", 1), 0, 3));
-        outConfig.settings.audioTickEnabled     = GetBool(so, "audioTickEnabled", false);
-        outConfig.settings.keepAliveEnabled     = GetBool(so, "keepAliveEnabled", false);
-        outConfig.settings.keepAliveIntervalMin = std::clamp(GetNum<uint32_t>(so, "keepAliveIntervalMin", 12u), 1u, 60u);
-        const int kaVk = GetNum<int>(so, "keepAliveVk", VK_SPACE);
-        outConfig.settings.keepAliveVk          = (kaVk >= 1 && kaVk <= 254) ? static_cast<uint16_t>(kaVk) : static_cast<uint16_t>(VK_SPACE);
         outConfig.settings.minimizeToTray       = GetBool(so, "minimizeToTray", true);
         outConfig.settings.alwaysOnTop          = GetBool(so, "alwaysOnTop", false);
         outConfig.settings.checkForUpdates      = GetBool(so, "checkForUpdates", true);

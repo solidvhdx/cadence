@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(Cadence VERSION 1.3.0 LANGUAGES CXX)
+project(Cadence VERSION 1.3.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -166,7 +166,6 @@ target_include_directories(cadence_core PUBLIC src)
 target_link_libraries(cadence_core PUBLIC
     cadence_compile_options
     user32
-    gdi32
     kernel32
     avrt
     psapi
@@ -183,10 +182,6 @@ add_executable(Cadence WIN32
     src/main.cpp
     src/ui/Theme.hpp
     src/ui/UiHelpers.hpp
-    src/ui/AudioCue.hpp
-    src/ui/AudioCue.cpp
-    src/ui/MiniHudWindow.hpp
-    src/ui/MiniHudWindow.cpp
     src/ui/D2DRenderer.hpp
     src/ui/D2DRenderer.cpp
     src/ui/MainWindow.hpp
@@ -260,7 +255,6 @@ set(CADENCE_TEST_CASES
     ConfigVersioning
     ProfileActivationIsolation
     ProfileImportPreviewAndAdd
-    RobloxFrameSafeMath
     TimingUnitConversions
     TimingPrecisionAndJitter
     PerformanceMonitorRates
@@ -282,7 +276,6 @@ set(CADENCE_TEST_CASES
     MacroRunnerTimingAndLimit
     MacroRunnerGlide
     MacroEngineTriggers
-    MacroEngineColorTrigger
     MacroEngineRetriggerAndShutdown
     MacroEditPathsAndSelection
     MacroEditInsertAndDelete

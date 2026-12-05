@@ -70,9 +70,8 @@ void MainWindow::HandleLButtonDown(float dipX, float dipY) {
                 m_searchFocused = false;
                 RequestRender();
             }
-            if (m_captureKind != CaptureKind::None && it->id != "hk_cap" && it->id != "alt_key" &&
-                it->id != "kps_key" && it->id != "seq_add" && it->id != "set_panic" &&
-                it->id != "mset_hk" && it->id != "ka_key") {
+            if (m_captureKind != CaptureKind::None && it->id != "hk_cap" && it->id != "kps_key" &&
+                it->id != "seq_add" && it->id != "set_panic" && it->id != "mset_hk") {
                 m_hotkeys.CancelCapture();
             }
             if (it->isSlider) {
@@ -120,12 +119,6 @@ void MainWindow::HandleMouseWheel(int delta) {
     }
     if (m_profileOpen) {
         m_profileScroll += (delta > 0) ? -1 : 1;
-        RequestRender();
-        return;
-    }
-    if (m_tab == ViewTab::Settings) {
-        const int step = (delta > 0) ? -36 : 36;
-        m_settingsScroll = std::clamp(m_settingsScroll + step, 0, static_cast<int>(std::ceil(m_settingsMaxScroll)));
         RequestRender();
         return;
     }
@@ -272,15 +265,6 @@ void MainWindow::BeginKeyCapture(CaptureKind kind) {
             }
             if (m_config.activeMode == OperatingMode::CPS) m_config.cps.hotkey = hk;
             else m_config.kps.hotkey = hk;
-        } else if (kind == CaptureKind::CpsAltKey && hk.source == HotkeySource::Keyboard) {
-            if (hk == m_config.settings.panicHotkey) {
-                ShowToast(L"Hotkey reserved for Emergency Kill", true);
-                return;
-            }
-            m_config.cps.altKeyVk      = hk.code;
-            m_config.cps.altKeyEnabled = true;
-        } else if (kind == CaptureKind::KeepAliveKey && hk.source == HotkeySource::Keyboard) {
-            m_config.settings.keepAliveVk = hk.code;
         } else if (kind == CaptureKind::KpsTargetKey && hk.source == HotkeySource::Keyboard) {
             m_config.kps.targetVk = hk.code;
         } else if (kind == CaptureKind::KpsSeqAppend && hk.source == HotkeySource::Keyboard) {
@@ -315,52 +299,19 @@ void MainWindow::BeginKeyCapture(CaptureKind kind) {
 void MainWindow::BeginGlobalPick(PickKind kind) {
     m_pickKind = kind;
     m_hotkeys.BeginGlobalLeftClickCapture([this, kind](POINT pt, HWND targetHwnd) {
-        auto makeClickPoint = [&](POINT p, HWND hwnd) {
-            ClickPoint cp{};
-            cp.x = p.x;
-            cp.y = p.y;
-            if (hwnd && hwnd != m_hwnd) {
-                RECT cr{};
-                POINT origin{0, 0};
-                if (GetClientRect(hwnd, &cr) && ClientToScreen(hwnd, &origin)) {
-                    const int cw = cr.right - cr.left;
-                    const int ch = cr.bottom - cr.top;
-                    if (cw > 0 && ch > 0) {
-                        cp.xPct = std::clamp(static_cast<double>(p.x - origin.x) / static_cast<double>(cw), 0.0, 1.0);
-                        cp.yPct = std::clamp(static_cast<double>(p.y - origin.y) / static_cast<double>(ch), 0.0, 1.0);
-                    }
-                }
-            }
-            return cp;
-        };
-
         if (kind == PickKind::LockedCoords) {
-            const ClickPoint cp = makeClickPoint(pt, targetHwnd);
-            m_config.cps.lockX = cp.x;
-            m_config.cps.lockY = cp.y;
-            if (m_config.cps.lockPoints.empty()) {
-                m_config.cps.lockPoints.push_back(cp);
-            } else {
-                m_config.cps.lockPoints[0] = cp;
-            }
-        } else if (kind == PickKind::LockedCoordsAdd) {
-            const ClickPoint cp = makeClickPoint(pt, targetHwnd);
-            if (m_config.cps.lockPoints.size() < kMaxClickPoints) {
-                m_config.cps.lockPoints.push_back(cp);
-                m_config.cps.lockX = m_config.cps.lockPoints.front().x;
-                m_config.cps.lockY = m_config.cps.lockPoints.front().y;
-            }
+            m_config.cps.lockX = pt.x;
+            m_config.cps.lockY = pt.y;
         } else if (kind == PickKind::TargetWindow) {
             if (targetHwnd && targetHwnd != m_hwnd) {
                 const std::string proc = EngineController::QueryWindowProcessName(targetHwnd);
                 if (!proc.empty()) {
                     m_config.settings.targetProcessName = proc;
-                    m_config.settings.targetAutoRoblox  = false;
                 }
             }
         }
         m_pickKind = PickKind::None;
-        ApplyConfigChange(true);
+        ApplyConfigChange();
     }, [this]() {
         m_pickKind = PickKind::None;
         RequestRender();

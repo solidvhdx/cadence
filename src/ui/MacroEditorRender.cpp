@@ -403,178 +403,43 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
     if (const auto* t = std::get_if<macro::MouseTrigger>(&m_draft.trigger)) {
         binding = HotkeyBinding{HotkeySource::Mouse, macro::MouseInputCode(t->input)};
     }
-    const auto* ct = std::get_if<macro::ColorTrigger>(&m_draft.trigger);
     const wchar_t* reserved = (binding && m_host.reservedBy) ? m_host.reservedBy(*binding) : nullptr;
     if (capturing) {
         Caption(x0 + pad, y, cw, L"Esc cancels. Left and right click are in the menu", ThemeTokens::kTextSecondary);
     } else if (reserved) {
         Caption(x0 + pad, y, cw, std::wstring(L"Used by ") + reserved + L", the macro never sees it", ThemeTokens::kAmber);
-    } else if (ct) {
-        Caption(x0 + pad, y, cw, std::format(L"Watches pixel at {} Hz when macros are on", macro::SanitizeColorPollHz(ct->pollHz)),
-                ThemeTokens::kTextSecondary);
+    } else if (std::holds_alternative<macro::ColorTrigger>(m_draft.trigger)) {
+        Caption(x0 + pad, y, cw, L"Color triggers arrive in a later update", ThemeTokens::kAmber);
     } else if (std::holds_alternative<macro::NoTrigger>(m_draft.trigger)) {
         Caption(x0 + pad, y, cw, L"Without a trigger it runs only from the list", ThemeTokens::kTextSecondary);
     }
     y += 18.0f;
 
-    // Mode or Color Trigger configuration
+    // Mode
     const auto mode = TriggerModeOf(m_draft);
-    if (ct) {
-        Caption(x0 + pad, y, cw, L"COLOR PIXEL", ThemeTokens::kTextMuted);
-        y += 15.0f;
-
-        const D2D1_RECT_F swatchBox{x0 + pad, y, x1 - pad - 56.0f, y + 26.0f};
-        m_renderer.FillRoundedRect(swatchBox, 7.0f, ThemeTokens::kBgCanvas);
-        m_renderer.DrawRoundedRect(swatchBox, 7.0f,
-                                   (!busy && IsHovered("ct_swatch")) ? ThemeTokens::kHairlineHover : ThemeTokens::kHairline);
-        const D2D1_RECT_F swRc{swatchBox.left + 6.0f, swatchBox.top + 6.0f, swatchBox.left + 20.0f, swatchBox.bottom - 6.0f};
-        m_renderer.FillRoundedRect(swRc, 3.0f, HexColor(ct->rgb & 0xFFFFFFu));
-        m_renderer.DrawRoundedRect(swRc, 3.0f, HexColor(0xFFFFFF, 0.28f));
-        const std::wstring info = ct->windowRelative
-            ? std::format(L"#{:06X} · {:.0f}%,{:.0f}%", ct->rgb & 0xFFFFFFu, ct->xPct * 100.0, ct->yPct * 100.0)
-            : std::format(L"#{:06X} · {},{}", ct->rgb & 0xFFFFFFu, ct->x, ct->y);
-        m_renderer.DrawText(info, {swRc.right + 7.0f, swatchBox.top, swatchBox.right - 6.0f, swatchBox.bottom},
-                            TextStyle::MonoSmall, busy ? ThemeTokens::kTextMuted : ThemeTokens::kTextPrimary);
-        if (!busy) RegisterHit(swatchBox, "ct_swatch", [this]() { PickColorTrigger(); });
-
-        Button({x1 - pad - 50.0f, y, x1 - pad, y + 26.0f}, m_picking ? L"..." : L"Pick", "ct_pick",
-               [this]() { PickColorTrigger(); }, !busy, m_picking);
-        y += 30.0f;
-
-        // Live pixel scanner strip: shows sampled live pixel, diff %, and MATCH / DIFF state
-        const D2D1_RECT_F liveRc{x0 + pad, y, x1 - pad, y + 22.0f};
-        m_renderer.FillRoundedRect(liveRc, 5.0f, ThemeTokens::kBgRecessed);
-        m_renderer.DrawRoundedRect(liveRc, 5.0f, ThemeTokens::kHairlineSoft);
-        if (m_liveRgb) {
-            const D2D1_RECT_F lsw{liveRc.left + 6.0f, liveRc.top + 5.0f, liveRc.left + 18.0f, liveRc.bottom - 5.0f};
-            m_renderer.FillRoundedRect(lsw, 2.5f, HexColor(*m_liveRgb & 0xFFFFFFu));
-            m_renderer.DrawRoundedRect(lsw, 2.5f, HexColor(0xFFFFFF, 0.25f));
-            const std::wstring liveTxt = std::format(L"Now #{:06X} · {}% diff", *m_liveRgb & 0xFFFFFFu, m_liveDiffPct);
-            m_renderer.DrawText(liveTxt, {lsw.right + 6.0f, liveRc.top, liveRc.right - 52.0f, liveRc.bottom},
-                                TextStyle::MonoSmall, ThemeTokens::kTextSecondary);
-            const bool condMet = ct->whenMatches ? m_liveMatched : !m_liveMatched;
-            const D2D1_RECT_F badgeRc{liveRc.right - 50.0f, liveRc.top + 3.0f, liveRc.right - 4.0f, liveRc.bottom - 3.0f};
-            m_renderer.FillRoundedRect(badgeRc, 3.0f, condMet ? HexColor(0x10B981, 0.18f) : ThemeTokens::kBgCanvas);
-            m_renderer.DrawText(m_liveMatched ? L"MATCH" : L"DIFF", badgeRc, TextStyle::Caption,
-                                condMet ? ThemeTokens::kEmerald : ThemeTokens::kTextMuted, DWRITE_TEXT_ALIGNMENT_CENTER);
-        } else {
-            m_renderer.DrawText(L"Live scanner ready (pick pixel)", {liveRc.left + 8.0f, liveRc.top, liveRc.right - 8.0f, liveRc.bottom},
-                                TextStyle::Caption, ThemeTokens::kTextMuted);
-        }
-        y += 26.0f;
-
-        const float halfW = (cw - 6.0f) * 0.5f;
-        Segmented({x0 + pad, y, x0 + pad + halfW, y + 25.0f}, {L"Win %", L"Screen"}, ct->windowRelative ? 0 : 1, "ct_space_",
-                  [this](int i) {
-                      ModifyMacro([i](macro::Macro& m) {
-                          if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
-                              const bool rel = (i == 0);
-                              if (c->windowRelative == rel) return false;
-                              c->windowRelative = rel;
-                              return true;
-                          }
-                          return false;
-                      });
-                  },
-                  !busy);
-        Segmented({x0 + pad + halfW + 6.0f, y, x1 - pad, y + 25.0f}, {L"Match", L"Differ"}, ct->whenMatches ? 0 : 1, "ct_cond_",
-                  [this](int i) {
-                      ModifyMacro([i](macro::Macro& m) {
-                          if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
-                              const bool match = (i == 0);
-                              if (c->whenMatches == match) return false;
-                              c->whenMatches = match;
-                              return true;
-                          }
-                          return false;
-                      });
-                  },
-                  !busy);
-        y += 29.0f;
-
-        m_renderer.DrawText(L"Tol", {x0 + pad, y, x0 + pad + 26.0f, y + 25.0f}, TextStyle::Caption, ThemeTokens::kTextSecondary);
-        Field({x0 + pad + 28.0f, y, x0 + pad + 86.0f, y + 25.0f}, "f_ctol", std::format(L"{}%", ct->tolerance),
-              std::to_wstring(ct->tolerance), FieldKind::Unsigned, 3,
-              [this](const std::wstring& t) {
-                  const auto v = t.empty() ? std::optional<int64_t>(0) : ParseInt(t);
-                  if (!v) return;
-                  const auto tol = Clamp64<uint8_t>(*v, 0, 100);
-                  ModifyMacro([tol](macro::Macro& m) {
-                      if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger); c && c->tolerance != tol) {
-                          c->tolerance = tol;
+    Caption(x0 + pad, y, cw, L"MODE", ThemeTokens::kTextMuted);
+    y += 18.0f;
+    Segmented({x0 + pad, y, x1 - pad, y + 28.0f}, {L"Toggle", L"Hold", L"Press", L"Release"}, mode ? static_cast<int>(*mode) : -1,
+              "mode_", [this](int i) {
+                  ModifyMacro([i](macro::Macro& m) {
+                      const auto next = static_cast<macro::TriggerMode>(i);
+                      if (auto* k = std::get_if<macro::KeyTrigger>(&m.trigger); k && k->mode != next) {
+                          k->mode = next;
+                          return true;
+                      }
+                      if (auto* t = std::get_if<macro::MouseTrigger>(&m.trigger); t && t->mode != next) {
+                          t->mode = next;
                           return true;
                       }
                       return false;
                   });
               },
-              [this](int n) {
-                  ModifyMacro([n](macro::Macro& m) {
-                      if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
-                          const auto next = Clamp64<uint8_t>(static_cast<int64_t>(c->tolerance) + 2 * n, 0, 100);
-                          if (next == c->tolerance) return false;
-                          c->tolerance = next;
-                          return true;
-                      }
-                      return false;
-                  });
-              });
-        Chip({x0 + pad + 92.0f, y, x1 - pad, y + 25.0f}, L"Once per change", ct->once, "ct_once",
-             busy ? std::function<void()>{} : [this]() {
-                 ModifyMacro([](macro::Macro& m) {
-                     if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
-                         c->once = !c->once;
-                         return true;
-                     }
-                     return false;
-                 });
-             });
-        y += 29.0f;
-
-        // Poll cadence: 30 / 60 / 120 Hz
-        m_renderer.DrawText(L"Poll", {x0 + pad, y, x0 + pad + 30.0f, y + 25.0f}, TextStyle::Caption, ThemeTokens::kTextSecondary);
-        const uint16_t curHz = macro::SanitizeColorPollHz(ct->pollHz);
-        const int hzIdx = (curHz == 120) ? 2 : (curHz == 60 ? 1 : 0);
-        Segmented({x0 + pad + 34.0f, y, x1 - pad, y + 25.0f}, {L"30 Hz", L"60 Hz", L"120 Hz"}, hzIdx, "ct_hz_",
-                  [this](int i) {
-                      static constexpr uint16_t kHz[3] = {30, 60, 120};
-                      const uint16_t nextHz = kHz[std::clamp(i, 0, 2)];
-                      ModifyMacro([nextHz](macro::Macro& m) {
-                          if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger); c && c->pollHz != nextHz) {
-                              c->pollHz = nextHz;
-                              return true;
-                          }
-                          return false;
-                      });
-                  },
-                  !busy);
-        y += 31.0f;
-        m_renderer.DrawLine(x0 + pad, y, x1 - pad, y, ThemeTokens::kHairlineSoft);
-        y += 10.0f;
-    } else {
-        Caption(x0 + pad, y, cw, L"MODE", ThemeTokens::kTextMuted);
-        y += 18.0f;
-        Segmented({x0 + pad, y, x1 - pad, y + 28.0f}, {L"Toggle", L"Hold", L"Press", L"Release"}, mode ? static_cast<int>(*mode) : -1,
-                  "mode_", [this](int i) {
-                      ModifyMacro([i](macro::Macro& m) {
-                          const auto next = static_cast<macro::TriggerMode>(i);
-                          if (auto* k = std::get_if<macro::KeyTrigger>(&m.trigger); k && k->mode != next) {
-                              k->mode = next;
-                              return true;
-                          }
-                          if (auto* t = std::get_if<macro::MouseTrigger>(&m.trigger); t && t->mode != next) {
-                              t->mode = next;
-                              return true;
-                          }
-                          return false;
-                      });
-                  },
-                  mode.has_value() && !busy);
-        y += 28.0f + 6.0f;
-        if (mode) Caption(x0 + pad, y, cw, ModeHint(*mode), ThemeTokens::kTextSecondary);
-        y += 18.0f + 12.0f;
-        m_renderer.DrawLine(x0 + pad, y, x1 - pad, y, ThemeTokens::kHairlineSoft);
-        y += 14.0f;
-    }
+              mode.has_value() && !busy);
+    y += 28.0f + 6.0f;
+    if (mode) Caption(x0 + pad, y, cw, ModeHint(*mode), ThemeTokens::kTextSecondary);
+    y += 18.0f + 12.0f;
+    m_renderer.DrawLine(x0 + pad, y, x1 - pad, y, ThemeTokens::kHairlineSoft);
+    y += 14.0f;
 
     // Playback
     Caption(x0 + pad, y, cw, L"PLAYBACK", ThemeTokens::kTextMuted);
@@ -632,7 +497,7 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
           });
     y += 36.0f;
 
-    if (!ct && (!mode || *mode == macro::TriggerMode::Toggle || *mode == macro::TriggerMode::Hold)) {
+    if (!mode || *mode == macro::TriggerMode::Toggle || *mode == macro::TriggerMode::Hold) {
         row(L"Stop after runs");
         Field({fieldL, y, x1 - pad, y + 28.0f}, "f_runs", opt.maxRuns == 0 ? std::wstring(L"Never") : std::to_wstring(opt.maxRuns),
               opt.maxRuns == 0 ? std::wstring() : std::to_wstring(opt.maxRuns), FieldKind::Unsigned, 7,
@@ -654,7 +519,7 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
                       return true;
                   });
               });
-    } else if (!ct) {
+    } else {
         row(L"If pressed again", x1 - pad - 138.0f);
         Segmented({x1 - pad - 132.0f, y, x1 - pad, y + 28.0f}, {L"Ignore", L"Restart"}, static_cast<int>(opt.retrigger), "rt_",
                   [this](int i) {
@@ -916,26 +781,6 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
                   });
               });
     };
-    const auto pctField = [&](D2D1_RECT_F rc, const char* id, double value,
-                              std::function<double(const macro::Action&)> get,
-                              std::function<bool(macro::Action&, double)> set) {
-        const double pct100 = std::clamp(value * 100.0, 0.0, 100.0);
-        const std::wstring editStr = Trimmed(pct100);
-        Field(rc, id, editStr + L"%", editStr, FieldKind::Decimal, 6,
-              [this, set](const std::wstring& t) {
-                  const auto v = ParseDecimal(t);
-                  if (!v) return;
-                  const double next = std::clamp(std::round(*v * 100.0) / 10000.0, 0.0, 1.0);
-                  ModifySelected([&](macro::Action& a) { return set(a, next); });
-              },
-              [this, get, set](int n) {
-                  ModifySelected([&](macro::Action& a) {
-                      const double cur  = get(a);
-                      const double next = std::clamp(std::round((cur * 100.0 + static_cast<double>(n)) * 10.0) / 1000.0, 0.0, 1.0);
-                      return set(a, next);
-                  });
-              });
-    };
     const auto pressMode = [&](float px, float width, macro::PressMode mode, std::function<bool(macro::Action&, macro::PressMode)> set,
                                const wchar_t* first) {
         label(px, row1, L"Action");
@@ -1061,174 +906,109 @@ void MacroEditor::RenderInspector(float x0, float x1, float y0, float y1) {
                 });
         }
         label(x, row2, L"Where");
-        const int btnWhereSel = (b->move == macro::MoveMode::None) ? 0
-                              : (b->move == macro::MoveMode::Relative ? 3 : (b->windowRelative ? 2 : 1));
-        Segmented({x, c2, x + 244.0f, c2 + 28.0f}, {L"Cursor", L"Screen", L"Win %", L"Offset"}, btnWhereSel, "i_mv_",
+        Segmented({x, c2, x + 220.0f, c2 + 28.0f}, {L"Cursor", L"Screen", L"Offset"}, static_cast<int>(b->move), "i_mv_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
                           auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
                           if (!btn) return false;
-                          const macro::MoveMode nextMove = (i == 0) ? macro::MoveMode::None
-                                                         : (i == 3 ? macro::MoveMode::Relative : macro::MoveMode::Absolute);
-                          const bool nextRel = (i == 2);
-                          if (btn->move == nextMove && btn->windowRelative == nextRel) return false;
-                          if (nextMove == macro::MoveMode::Absolute && btn->move != macro::MoveMode::Absolute) {
+                          const auto next = static_cast<macro::MoveMode>(i);
+                          if (btn->move == next) return false;
+                          if (next == macro::MoveMode::Absolute) {
                               POINT pt{};
                               GetCursorPos(&pt);
                               btn->x = pt.x;
                               btn->y = pt.y;
-                          } else if (nextMove == macro::MoveMode::Relative) {
+                          } else if (next == macro::MoveMode::Relative) {
                               btn->x = 0;
                               btn->y = 0;
                           }
-                          btn->move           = nextMove;
-                          btn->windowRelative = nextRel;
+                          btn->move = next;
                           return true;
                       });
                   },
                   !busy);
         if (b->move != macro::MoveMode::None) {
-            if (b->move == macro::MoveMode::Absolute && b->windowRelative) {
-                label(x + 254.0f, row2, L"X %");
-                pctField(
-                    {x + 254.0f, c2, x + 324.0f, c2 + 28.0f}, "i_x", b->xPct,
-                    [](const macro::Action& a) {
-                        const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        return btn ? btn->xPct : 0.5;
-                    },
-                    [](macro::Action& a, double v) {
-                        auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        if (!btn || btn->xPct == v) return false;
-                        btn->xPct = v;
-                        return true;
-                    });
-                label(x + 332.0f, row2, L"Y %");
-                pctField(
-                    {x + 332.0f, c2, x + 402.0f, c2 + 28.0f}, "i_y", b->yPct,
-                    [](const macro::Action& a) {
-                        const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        return btn ? btn->yPct : 0.5;
-                    },
-                    [](macro::Action& a, double v) {
-                        auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        if (!btn || btn->yPct == v) return false;
-                        btn->yPct = v;
-                        return true;
-                    });
-            } else {
-                label(x + 254.0f, row2, L"X");
-                coordField(
-                    {x + 254.0f, c2, x + 324.0f, c2 + 28.0f}, "i_x", b->x,
-                    [](const macro::Action& a) {
-                        const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        return btn ? btn->x : 0;
-                    },
-                    [](macro::Action& a, int32_t v) {
-                        auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        if (!btn || btn->x == v) return false;
-                        btn->x = v;
-                        return true;
-                    });
-                label(x + 332.0f, row2, L"Y");
-                coordField(
-                    {x + 332.0f, c2, x + 402.0f, c2 + 28.0f}, "i_y", b->y,
-                    [](const macro::Action& a) {
-                        const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        return btn ? btn->y : 0;
-                    },
-                    [](macro::Action& a, int32_t v) {
-                        auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
-                        if (!btn || btn->y == v) return false;
-                        btn->y = v;
-                        return true;
-                    });
-            }
+            label(x + 232.0f, row2, L"X");
+            coordField(
+                {x + 232.0f, c2, x + 312.0f, c2 + 28.0f}, "i_x", b->x,
+                [](const macro::Action& a) {
+                    const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    return btn ? btn->x : 0;
+                },
+                [](macro::Action& a, int32_t v) {
+                    auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    if (!btn || btn->x == v) return false;
+                    btn->x = v;
+                    return true;
+                });
+            label(x + 320.0f, row2, L"Y");
+            coordField(
+                {x + 320.0f, c2, x + 400.0f, c2 + 28.0f}, "i_y", b->y,
+                [](const macro::Action& a) {
+                    const auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    return btn ? btn->y : 0;
+                },
+                [](macro::Action& a, int32_t v) {
+                    auto* btn = std::get_if<macro::MouseButtonAction>(&a.data);
+                    if (!btn || btn->y == v) return false;
+                    btn->y = v;
+                    return true;
+                });
             if (b->move == macro::MoveMode::Absolute) pickButton({x + 410.0f, c2, x + 484.0f, c2 + 28.0f});
         } else {
-            m_renderer.DrawText(L"Clicks wherever the cursor is", {x + 254.0f, c2, x1 - pad, c2 + 28.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
+            m_renderer.DrawText(L"Clicks wherever the cursor is", {x + 232.0f, c2, x1 - pad, c2 + 28.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
         }
     } else if (auto* mv = std::get_if<macro::MouseMoveAction>(&action->data)) {
         label(x, row1, L"Where");
-        const int sel = (mv->mode == macro::MoveMode::Relative) ? 2 : (mv->windowRelative ? 1 : 0);
-        Segmented({x, c1, x + 210.0f, c1 + 28.0f}, {L"Screen", L"Win %", L"Offset"}, sel, "i_mv2_",
+        const int sel = mv->mode == macro::MoveMode::Relative ? 1 : 0;
+        Segmented({x, c1, x + 160.0f, c1 + 28.0f}, {L"Screen", L"Offset"}, sel, "i_mv2_",
                   [this](int i) {
                       ModifySelected([i](macro::Action& a) {
                           auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
                           if (!m) return false;
-                          const auto next    = (i == 2) ? macro::MoveMode::Relative : macro::MoveMode::Absolute;
-                          const bool nextRel = (i == 1);
-                          if (next == m->mode && nextRel == m->windowRelative) return false;
+                          const auto next = i == 1 ? macro::MoveMode::Relative : macro::MoveMode::Absolute;
+                          if (next == m->mode) return false;
                           if (next == macro::MoveMode::Relative) {
                               m->x = 0;
                               m->y = 0;
-                          } else if (m->mode != macro::MoveMode::Absolute) {
+                          } else {
                               POINT pt{};
                               GetCursorPos(&pt);
                               m->x = pt.x;
                               m->y = pt.y;
                           }
-                          m->mode           = next;
-                          m->windowRelative = nextRel;
+                          m->mode = next;
                           return true;
                       });
                   },
                   !busy);
-        if (mv->mode == macro::MoveMode::Absolute && mv->windowRelative) {
-            label(x + 220.0f, row1, L"X %");
-            pctField(
-                {x + 220.0f, c1, x + 294.0f, c1 + 28.0f}, "i_x", mv->xPct,
-                [](const macro::Action& a) {
-                    const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    return m ? m->xPct : 0.5;
-                },
-                [](macro::Action& a, double v) {
-                    auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    if (!m || m->xPct == v) return false;
-                    m->xPct = v;
-                    return true;
-                });
-            label(x + 302.0f, row1, L"Y %");
-            pctField(
-                {x + 302.0f, c1, x + 376.0f, c1 + 28.0f}, "i_y", mv->yPct,
-                [](const macro::Action& a) {
-                    const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    return m ? m->yPct : 0.5;
-                },
-                [](macro::Action& a, double v) {
-                    auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    if (!m || m->yPct == v) return false;
-                    m->yPct = v;
-                    return true;
-                });
-        } else {
-            label(x + 220.0f, row1, mv->mode == macro::MoveMode::Relative ? L"X by" : L"X");
-            coordField(
-                {x + 220.0f, c1, x + 294.0f, c1 + 28.0f}, "i_x", mv->x,
-                [](const macro::Action& a) {
-                    const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    return m ? m->x : 0;
-                },
-                [](macro::Action& a, int32_t v) {
-                    auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    if (!m || m->x == v) return false;
-                    m->x = v;
-                    return true;
-                });
-            label(x + 302.0f, row1, mv->mode == macro::MoveMode::Relative ? L"Y by" : L"Y");
-            coordField(
-                {x + 302.0f, c1, x + 376.0f, c1 + 28.0f}, "i_y", mv->y,
-                [](const macro::Action& a) {
-                    const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    return m ? m->y : 0;
-                },
-                [](macro::Action& a, int32_t v) {
-                    auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
-                    if (!m || m->y == v) return false;
-                    m->y = v;
-                    return true;
-                });
-        }
-        if (mv->mode != macro::MoveMode::Relative) pickButton({x + 384.0f, c1, x + 458.0f, c1 + 28.0f});
+        label(x + 172.0f, row1, mv->mode == macro::MoveMode::Relative ? L"X by" : L"X");
+        coordField(
+            {x + 172.0f, c1, x + 252.0f, c1 + 28.0f}, "i_x", mv->x,
+            [](const macro::Action& a) {
+                const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                return m ? m->x : 0;
+            },
+            [](macro::Action& a, int32_t v) {
+                auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                if (!m || m->x == v) return false;
+                m->x = v;
+                return true;
+            });
+        label(x + 260.0f, row1, mv->mode == macro::MoveMode::Relative ? L"Y by" : L"Y");
+        coordField(
+            {x + 260.0f, c1, x + 340.0f, c1 + 28.0f}, "i_y", mv->y,
+            [](const macro::Action& a) {
+                const auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                return m ? m->y : 0;
+            },
+            [](macro::Action& a, int32_t v) {
+                auto* m = std::get_if<macro::MouseMoveAction>(&a.data);
+                if (!m || m->y == v) return false;
+                m->y = v;
+                return true;
+            });
+        if (mv->mode != macro::MoveMode::Relative) pickButton({x + 350.0f, c1, x + 424.0f, c1 + 28.0f});
         label(x, row2, L"Glide");
         msField(
             {x, c2, x + 110.0f, c2 + 28.0f}, "i_glide", mv->durationMs, macro::kMaxMoveDurationMs, L"Jump",

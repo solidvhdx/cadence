@@ -99,14 +99,12 @@ void MainWindow::ShowToast(std::wstring text, bool isDanger) {
 }
 
 MainWindow::~MainWindow() {
-    m_miniHud.Destroy();
     m_editor.reset();
     m_macroEngine.reset(); // stops and joins every running macro
     StopUpdateWorkers();
     RemoveTrayIcon();
     m_hotkeys.Shutdown();
     m_engine.Stop();
-    m_keepAliveKeyboard.ReleaseAll();
     SaveConfigNow();
     m_renderer.Shutdown();
     if (m_iconBig)         DestroyIcon(m_iconBig);
@@ -295,8 +293,7 @@ bool MainWindow::Create(HINSTANCE hInstance, bool previewUpdate) {
     m_macroEngine = std::make_unique<macro::MacroEngine>(
         [] { return std::make_unique<macro::Win32InputSink>(); },
         [] { return std::make_unique<macro::Win32MacroClock>(); },
-        [hwnd = m_hwnd]() { PostMessageW(hwnd, WM_APP_MACRO_STATE, 0, 0); },
-        [] { return std::make_unique<macro::Win32ScreenSampler>(); });
+        [hwnd = m_hwnd]() { PostMessageW(hwnd, WM_APP_MACRO_STATE, 0, 0); });
     m_macroEngine->SetMacros(m_macroProject.macros);
     m_macrosEnabled = m_config.settings.macrosOnStart;
     m_macroEngine->SetEnabled(m_macrosEnabled);
@@ -321,8 +318,8 @@ bool MainWindow::Create(HINSTANCE hInstance, bool previewUpdate) {
 
     if (previewUpdate) {
         ReleaseInfo demo{};
-        demo.tagName     = "v1.3.0";
-        demo.version     = {1, 3, 0};
+        demo.tagName     = "v1.2.0";
+        demo.version     = {1, 2, 0};
         demo.releaseUrl  = "https://github.com/solidvhdx/cadence/releases/latest";
         demo.releaseNotes = "## Preview\n- Release notes appear here\n- **Markdown** markers are stripped\n- Long notes are shortened";
         m_availableUpdate   = std::move(demo);
@@ -339,8 +336,6 @@ bool MainWindow::Create(HINSTANCE hInstance, bool previewUpdate) {
         ShowToast(std::exchange(m_startupNotice, {}), true);
     }
     UpdateTelemetryTimer();
-    UpdateKeepAliveTimer();
-    UpdateMiniHud();
     Render();
     return true;
 }
@@ -355,63 +350,30 @@ void MainWindow::ApplyWindowChrome() {
 }
 
 float MainWindow::ComputeDesiredHeightDip() const noexcept {
+    // The macro side fills the same height as the autoclicker side, so turning the window never resizes it.
     // Titlebar(40) + Mode/Tabs(84) + Footer(84) = 208 base
     constexpr float base = 208.0f;
     if (m_tab == ViewTab::Telemetry) {
         return base + 206.0f;
     }
     if (m_tab == ViewTab::Settings) {
-        // Scrollable Settings viewport: fits cleanly on every display (even 720p / 150% DPI)
-        return base + 408.0f;
+        // 7 toggles (308) + target lock subrow (28 if on) + panic row (42) + actions row (44)
+        return base + 394.0f + (m_config.settings.targetWindowLock ? 28.0f : 0.0f);
     }
 
-    const bool isCps = (m_config.activeMode == OperatingMode::CPS);
-    if (isCps) {
-        const auto& c = m_config.cps;
-        float h = base + 256.0f;
-        if (m_config.settings.robloxMode) h += 32.0f; // Compact Roblox Mode strip
-        if (c.pattern == ClickPattern::ContinuousHold) {
-            h -= 30.0f; // Continuous Hold replaces the rate slider with a compact card
-        }
-        if (c.jitterEnabled && c.pattern != ClickPattern::ContinuousHold) h += 24.0f;
-        if (m_advancedOpen) {
-            h += 122.0f;
-            if (c.pattern == ClickPattern::ContinuousHold) h -= 28.0f; // no press hold stepper
-            if (c.pattern == ClickPattern::CustomBurst) h += 56.0f;
-            if (c.cursorMode == CursorMode::LockedPoint) {
-                const size_t nPts      = std::max<size_t>(1, c.lockPoints.size());
-                const size_t chipItems = (nPts < kMaxClickPoints) ? (nPts + 1) : nPts;
-                const float  chipRowsH = static_cast<float>((chipItems + 2) / 3) * 24.0f + 2.0f;
-                h += 116.0f + chipRowsH; // coords header + chips + radius + hover-settle + stop-on-move
-            }
-            if (c.limitMode != RepeatLimitMode::Unlimited) h += 28.0f;
-        }
-        if (m_config.settings.parallelCpsKps && m_engine.State(OperatingMode::KPS) == EngineState::Active) {
-            h += 34.0f;
-        }
-        return std::min(h, 690.0f);
-    }
-
-    // KPS Controls
-    const auto& k = m_config.kps;
-    float h = base + 298.0f; // includes inline Key mode row
-    if (k.inputMode == KeyInputMode::ContinuousHold) {
-        h -= 56.0f; // compact Continuous Hold card + no jitter slider
-    } else if (k.inputMode == KeyInputMode::HoldCycle) {
-        h -= 14.0f; // Hold Cycle dual-stepper card instead of slider
-        if (k.jitterEnabled) h += 24.0f;
-    } else {
-        if (k.jitterEnabled) h += 24.0f;
-    }
+    const bool isCps    = (m_config.activeMode == OperatingMode::CPS);
+    const bool jitterOn = isCps ? m_config.cps.jitterEnabled : m_config.kps.jitterEnabled;
+    float h = base + 256.0f + (jitterOn ? 24.0f : 0.0f);
     if (m_advancedOpen) {
-        h += 94.0f;
-        if (k.inputMode == KeyInputMode::HoldCycle || k.inputMode == KeyInputMode::ContinuousHold) h -= 28.0f;
-        if (k.limitMode != RepeatLimitMode::Unlimited) h += 28.0f;
+        h += 122.0f;
+        if (isCps && m_config.cps.pattern == ClickPattern::CustomBurst) h += 56.0f; // count + cooldown
+        if (isCps && m_config.cps.cursorMode == CursorMode::LockedPoint) h += 56.0f; // coords + micro-wiggle
+        if ((isCps && m_config.cps.limitMode != RepeatLimitMode::Unlimited) ||
+            (!isCps && m_config.kps.limitMode != RepeatLimitMode::Unlimited)) {
+            h += 28.0f;
+        }
     }
-    if (m_config.settings.parallelCpsKps && m_engine.State(OperatingMode::CPS) == EngineState::Active) {
-        h += 34.0f;
-    }
-    return std::min(h, 690.0f);
+    return h;
 }
 
 void MainWindow::UpdateWindowSizeForLayout(bool force) {
@@ -534,126 +496,6 @@ void MainWindow::SyncEngineAndHotkeys() {
     EnsureUniqueHotkeys();
     m_engine.UpdateConfig(m_config.activeMode, m_config.cps, m_config.kps, m_config.settings);
     m_hotkeys.SetBindings(m_config.cps.hotkey, m_config.kps.hotkey, m_config.settings.panicHotkey);
-    UpdateKeepAliveTimer();
-    UpdateMiniHud();
-}
-
-void MainWindow::UpdateKeepAliveTimer() {
-    if (!m_hwnd) return;
-    KillTimer(m_hwnd, kTimerKeepAlive);
-    if (m_config.settings.keepAliveEnabled) {
-        if (m_lastKeepAliveMs == 0) m_lastKeepAliveMs = GetTickCount64();
-        SetTimer(m_hwnd, kTimerKeepAlive, 5000, nullptr);
-    } else if (m_keepAliveKeyDown) {
-        KillTimer(m_hwnd, kTimerKeepAliveUp);
-        m_keepAliveKeyboard.ReleaseAll();
-        m_keepAliveKeyDown = false;
-    }
-}
-
-void MainWindow::HandleKeepAliveTick() {
-    if (!m_config.settings.keepAliveEnabled || m_keepAliveKeyDown) return;
-    if (ForegroundIsCadence()) return;
-
-    HWND fg = GetForegroundWindow();
-    if (!fg) return;
-    if (m_config.settings.targetWindowLock && !EngineController::MatchesTargetWindow(m_config.settings, fg)) {
-        return;
-    }
-
-    const uint64_t intervalMs = static_cast<uint64_t>(std::clamp(m_config.settings.keepAliveIntervalMin, 1u, 60u)) * 60'000ULL;
-    const uint64_t nowMs      = GetTickCount64();
-    if (nowMs - m_lastKeepAliveMs < intervalMs) return;
-
-    const uint16_t vk = std::clamp<uint16_t>(m_config.settings.keepAliveVk, 1, 254);
-    if (m_keepAliveKeyboard.SendKeyDown(vk, KeyDispatchMethod::ScanCode)) {
-        m_keepAliveKeyDown = true;
-        m_lastKeepAliveMs  = nowMs;
-        SetTimer(m_hwnd, kTimerKeepAliveUp, 40, nullptr);
-    }
-}
-
-void MainWindow::UpdateMiniHud() {
-    MiniHudState hud{};
-    hud.visible    = m_config.settings.miniHudEnabled;
-    hud.corner     = m_config.settings.miniHudCorner;
-    hud.robloxMode = m_config.settings.robloxMode;
-
-    if (hud.visible) {
-        const EngineState cpsSt = m_engine.State(OperatingMode::CPS);
-        const EngineState kpsSt = m_engine.State(OperatingMode::KPS);
-        const size_t macroCnt   = m_macroEngine ? m_macroEngine->RunningCount() : 0;
-
-        hud.active = (cpsSt == EngineState::Active || kpsSt == EngineState::Active || macroCnt > 0);
-        hud.armed  = !hud.active && (cpsSt == EngineState::Armed || kpsSt == EngineState::Armed ||
-                                     cpsSt == EngineState::Paused || kpsSt == EngineState::Paused);
-
-        std::wstring text;
-        auto append = [&](const std::wstring& part) {
-            if (!text.empty()) text += L" · ";
-            text += part;
-        };
-
-        if (cpsSt == EngineState::Active) {
-            const auto& c = m_config.cps;
-            if (c.pattern == ClickPattern::ContinuousHold) {
-                append(L"LMB HOLD");
-            } else {
-                const auto tel = m_engine.GetTelemetry(OperatingMode::CPS);
-                const double shownRate = (tel.actualRate > 0.5) ? tel.actualRate : (c.altKeyEnabled ? c.rateCps * 2.0 : c.rateCps);
-                if (c.altKeyEnabled) {
-                    append(std::format(L"{:.1f}/s LMB↔{}", shownRate, FormatVkName(c.altKeyVk)));
-                } else {
-                    append(std::format(L"{:.1f} CPS", shownRate));
-                }
-            }
-        }
-        if (kpsSt == EngineState::Active) {
-            const auto& k = m_config.kps;
-            if (k.inputMode == KeyInputMode::ContinuousHold) {
-                append(FormatVkName(k.targetVk) + L" HOLD");
-            } else if (k.inputMode == KeyInputMode::HoldCycle) {
-                append(std::format(L"{} {}ms", FormatVkName(k.targetVk), k.holdCycleMs));
-            } else {
-                const auto tel = m_engine.GetTelemetry(OperatingMode::KPS);
-                const double shownRate = (tel.actualRate > 0.5) ? tel.actualRate : k.rateKps;
-                append(std::format(L"{:.1f} {}", shownRate, FormatVkName(k.targetVk)));
-            }
-        }
-        if (macroCnt > 0) {
-            append(macroCnt == 1 ? L"1 MACRO" : std::format(L"{} MACROS", macroCnt));
-        }
-        if (text.empty()) {
-            text = hud.armed ? L"ARMED" : L"IDLE";
-        }
-        hud.primaryText = std::move(text);
-
-        if (m_config.settings.robloxMode) {
-            hud.badgeText = L"ROBLOX";
-        } else if (m_macrosEnabled) {
-            hud.badgeText = L"MACROS";
-        }
-    }
-
-    m_miniHud.Update(m_hInstance, hud);
-}
-
-bool MainWindow::TryQuickSwitchProfile(uint16_t vk) {
-    if (vk < '1' || vk > '9' || !m_profiles) return false;
-    const uint8_t slot = static_cast<uint8_t>(vk - '0');
-    for (const auto& p : m_profiles->Profiles()) {
-        if (p.quickSlot == slot) {
-            if (p.id == m_config.activeProfileId) return true;
-            m_profiles->ActivateProfile(p.id);
-            SyncEngineAndHotkeys();
-            UpdateWindowSizeForLayout();
-            SaveConfigNow();
-            StartAnimTimer();
-            ShowToast(L"Preset: " + Utf8ToWide(p.name), false);
-            return true;
-        }
-    }
-    return false;
 }
 
 void MainWindow::SaveConfigNow() {
@@ -898,24 +740,15 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_hotkeys.ProcessWmHotkey(wParam);
             return 0;
 
-        case WM_APP_STATE_CHANGED: {
-            const bool nowActive = m_engine.AnyActive();
-            if (m_config.settings.audioTickEnabled && nowActive != m_wasAnyActive) {
-                m_audioCue.Play(nowActive ? SoundCue::Start : SoundCue::Stop);
-            }
-            m_wasAnyActive = nowActive;
+        case WM_APP_STATE_CHANGED:
             UpdatePanicFallback();
             UpdateTrayIconState();
             UpdateTelemetryTimer();
-            UpdateMiniHud();
-            UpdateWindowSizeForLayout();
             RequestRender();
             return 0;
-        }
 
         case WM_APP_MACRO_STATE:
             OnMacroStateChanged();
-            UpdateMiniHud();
             return 0;
 
         case WM_DROPFILES: {
@@ -1006,22 +839,13 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             } else if (wParam == kTimerTelemetry) {
                 const auto prev = m_telemetry;
                 m_telemetry = m_engine.GetTelemetry();
-                const bool running = m_engine.AnyActive();
-                if (running && m_config.settings.miniHudEnabled) {
-                    UpdateMiniHud();
-                }
+                const bool running = (m_engine.State() == EngineState::Active);
                 const bool changed = std::abs(m_telemetry.cpuPercent - prev.cpuPercent) >= 0.05 ||
                                      std::abs(m_telemetry.memoryMb - prev.memoryMb) >= 0.1 ||
                                      m_telemetry.sessionCount != prev.sessionCount;
                 if (running || m_tab == ViewTab::Telemetry || changed) {
                     RequestRender();
                 }
-            } else if (wParam == kTimerKeepAlive) {
-                HandleKeepAliveTick();
-            } else if (wParam == kTimerKeepAliveUp) {
-                KillTimer(m_hwnd, kTimerKeepAliveUp);
-                m_keepAliveKeyboard.ReleaseAll();
-                m_keepAliveKeyDown = false;
             }
             return 0;
 
@@ -1105,7 +929,6 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
 
         case WM_DESTROY:
-            m_miniHud.Destroy();
             m_editor.reset();
             m_macroEngine.reset(); // every change is saved when it happens
             StopUpdateWorkers();
@@ -1113,10 +936,6 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             m_engine.SetAppWindow(nullptr);
             KillTimer(m_hwnd, kTimerAnim);
             KillTimer(m_hwnd, kTimerTelemetry);
-            KillTimer(m_hwnd, kTimerKeepAlive);
-            KillTimer(m_hwnd, kTimerKeepAliveUp);
-            m_keepAliveKeyboard.ReleaseAll();
-            m_keepAliveKeyDown = false;
             RemoveTrayIcon();
             m_hotkeys.Shutdown();
             m_engine.Stop();

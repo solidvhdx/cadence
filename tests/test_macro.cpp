@@ -60,8 +60,7 @@ public:
     std::vector<int64_t>     times;        // clock time of each logged input
     int64_t                  inputCost = 0; // micros every input takes
     std::optional<ScreenPoint> cursor = ScreenPoint{0, 0};
-    std::optional<WindowRect>  fgRect;
-    std::set<uint16_t>         heldKeys;
+    std::set<uint16_t>       heldKeys;
     std::set<int>            heldButtons;
 
     bool MoveAbsolute(int32_t x, int32_t y) override {
@@ -80,7 +79,6 @@ public:
     }
     bool Char(char32_t ch) override { return Record(std::format("char {}", static_cast<uint32_t>(ch))); }
     std::optional<ScreenPoint> CursorPos() override { return cursor; }
-    std::optional<WindowRect>  ForegroundClientRect() override { return fgRect; }
     void ReleaseAll() override {
         for (const uint16_t vk : heldKeys) log.push_back(std::format("release key {}", vk));
         for (const int b : heldButtons) log.push_back(std::format("release btn {}", b));
@@ -260,62 +258,11 @@ CADENCE_TEST(MacroFormatRoundTrip) {
     CADENCE_CHECK(wait && wait->minMs == 50 && wait->maxMs == 128, "Random wait range kept");
 
     const auto* ct = std::get_if<ColorTrigger>(&parsed->macros[1].trigger);
-    CADENCE_CHECK(ct && ct->rgb == 0x38D86A && ct->tolerance == 5 && !ct->whenMatches && ct->once && !ct->windowRelative,
-                  "Color trigger kept");
+    CADENCE_CHECK(ct && ct->rgb == 0x38D86A && ct->tolerance == 5 && !ct->whenMatches && ct->once, "Color trigger kept");
     CADENCE_CHECK(parsed->macros[1].source == "tgm3", "Import source kept");
     const auto* mt = std::get_if<MouseTrigger>(&parsed->macros[2].trigger);
     CADENCE_CHECK(mt && mt->input == MouseInput::WheelLeft && mt->modifiers == kModWin && mt->mode == TriggerMode::OnRelease,
                   "Mouse trigger kept");
-
-    // Window-relative ColorTrigger + pollHz + window-relative mouse actions round-trip
-    MacroProject relProj;
-    Macro rel;
-    rel.id   = "rel-color";
-    rel.name = "Window Color";
-    ColorTrigger rct{};
-    rct.x              = 1420;
-    rct.y              = 910;
-    rct.rgb            = 0xFF3B30;
-    rct.tolerance      = 10;
-    rct.whenMatches    = true;
-    rct.once           = true;
-    rct.windowRelative = true;
-    rct.xPct           = 0.74;
-    rct.yPct           = 0.84;
-    rct.pollHz         = 120;
-    rel.trigger = rct;
-    MouseMoveAction relMv{};
-    relMv.mode           = MoveMode::Absolute;
-    relMv.x              = 500;
-    relMv.y              = 300;
-    relMv.windowRelative = true;
-    relMv.xPct           = 0.25;
-    relMv.yPct           = 0.75;
-    MouseButtonAction relClick{};
-    relClick.button         = MouseButtonId::Left;
-    relClick.mode           = PressMode::Press;
-    relClick.move           = MoveMode::Absolute;
-    relClick.x              = 800;
-    relClick.y              = 450;
-    relClick.windowRelative = true;
-    relClick.xPct           = 0.60;
-    relClick.yPct           = 0.40;
-    rel.actions = {Action{relMv}, Action{relClick}};
-    relProj.macros.push_back(std::move(rel));
-    const std::string relJson = SerializeProject(relProj);
-    const auto relParsed = DeserializeProject(relJson);
-    CADENCE_REQUIRE(relParsed.has_value() && relParsed->macros.size() == 1, "Window-relative color project parses");
-    CADENCE_CHECK(SerializeProject(*relParsed) == relJson, "Window-relative color serialization is byte-identical");
-    const auto* prct = std::get_if<ColorTrigger>(&relParsed->macros[0].trigger);
-    CADENCE_CHECK(prct && prct->windowRelative && std::abs(prct->xPct - 0.74) < 0.001 &&
-                  std::abs(prct->yPct - 0.84) < 0.001 && prct->rgb == 0xFF3B30 && prct->pollHz == 120,
-                  "Window-relative xPct/yPct and 120 Hz pollHz preserved");
-    const auto* pmv = std::get_if<MouseMoveAction>(&relParsed->macros[0].actions[0].data);
-    const auto* pck = std::get_if<MouseButtonAction>(&relParsed->macros[0].actions[1].data);
-    CADENCE_CHECK(pmv && pmv->windowRelative && std::abs(pmv->xPct - 0.25) < 0.001 && std::abs(pmv->yPct - 0.75) < 0.001,
-                  "Window-relative MouseMoveAction preserved");
-    CADENCE_CHECK(pck && pck->windowRelative && std::abs(pck->xPct - 0.60) < 0.001 && std::abs(pck->yPct - 0.40) < 0.001,
-                  "Window-relative MouseButtonAction preserved");
 
     const auto empty = DeserializeProject(SerializeProject(MacroProject{}));
     CADENCE_CHECK(empty.has_value() && empty->macros.empty(), "Empty project round-trips");
@@ -889,8 +836,8 @@ CADENCE_TEST(MacroEngineTriggers) {
     engine.OnInput(KeyEv('E', true));
     engine.OnInput(KeyEv('E', false));
     CADENCE_CHECK(log.Count("key 69 down") == 0, "Switched-off macro ignores its trigger");
-    CADENCE_CHECK(HasUsableTrigger(EngineMacro("x", ColorTrigger{}, {})) && !HasUsableTrigger(EngineMacro("y", NoTrigger{}, {})),
-                  "Color triggers are usable while missing triggers do not start macros");
+    CADENCE_CHECK(!HasUsableTrigger(EngineMacro("x", ColorTrigger{}, {})) && !HasUsableTrigger(EngineMacro("y", NoTrigger{}, {})),
+                  "Color and missing triggers do not start macros yet");
 
     engine.SetInputSuspended(true);
     engine.OnInput(KeyEv('H', true));
@@ -974,107 +921,4 @@ CADENCE_TEST(MacroEngineRetriggerAndShutdown) {
         // Destroying the engine while a macro waits must stop and join it promptly
     }
     CADENCE_CHECK(log.Count("release-all") >= 4, "Every finished or stopped run released its input");
-}
-
-CADENCE_TEST(MacroEngineColorTrigger) {
-    CADENCE_CHECK(SanitizeColorPollHz(30) == 30 && SanitizeColorPollHz(60) == 60 &&
-                  SanitizeColorPollHz(120) == 120 && SanitizeColorPollHz(999) == 30,
-                  "ColorTrigger pollHz sanitized to 30/60/120 Hz");
-    CADENCE_CHECK(ColorDiffPercent(0xFF3B30, 0xFF3B30) == 0 && ColorDiffPercent(0x000000, 0xFFFFFF) == 100 &&
-                  ColorDiffPercent(0x800000, 0x000000) == 50,
-                  "ColorDiffPercent reports accurate channel difference percentage");
-    CADENCE_CHECK(ColorWithinTolerance(0xFF3B30, 0xFF3B30, 0), "Exact color matches at 0% tolerance");
-    CADENCE_CHECK(!ColorWithinTolerance(0xFE3B30, 0xFF3B30, 0), "1-unit channel diff fails at 0% tolerance");
-    CADENCE_CHECK(ColorWithinTolerance(0xF04525, 0xFF3B30, 8), "Color within 8% (~20 channel units) matches");
-    CADENCE_CHECK(!ColorWithinTolerance(0x803B30, 0xFF3B30, 10), "Large channel diff fails at 10% tolerance");
-    CADENCE_CHECK(ColorWithinTolerance(0x000000, 0xFFFFFF, 100), "100% tolerance matches any color");
-
-    // Verify MacroRunner resolves window-relative move & click actions against foreground client rect
-    {
-        FakeClock clock;
-        FakeSink sink(clock);
-        sink.fgRect = WindowRect{100, 200, 1000, 500};
-        MouseMoveAction mv{};
-        mv.mode           = MoveMode::Absolute;
-        mv.x              = 1;
-        mv.y              = 1;
-        mv.windowRelative = true;
-        mv.xPct           = 0.5;
-        mv.yPct           = 0.25;
-        MouseButtonAction clk{};
-        clk.move           = MoveMode::Absolute;
-        clk.x              = 2;
-        clk.y              = 2;
-        clk.windowRelative = true;
-        clk.xPct           = 0.75;
-        clk.yPct           = 0.50;
-        MacroRunner runner(sink, clock, 42);
-        std::stop_source ss;
-        (void)runner.Run(MacroWith({Action{mv}, Action{clk}}), 1, ss.get_token());
-        CADENCE_CHECK(Contains(sink.log, "abs 600,325") && Contains(sink.log, "abs 850,450"),
-                      "Window-relative macro move and click resolve against foreground client rect");
-    }
-
-    class FakeScreenSampler final : public ScreenSampler {
-    public:
-        explicit FakeScreenSampler(std::atomic<uint32_t>& pixel) : m_pixel(pixel) {}
-        std::optional<uint32_t> SampleRgb(const ColorSampleQuery&) override {
-            return m_pixel.load(std::memory_order_acquire);
-        }
-    private:
-        std::atomic<uint32_t>& m_pixel;
-    };
-
-    SharedLog log;
-    std::atomic<uint32_t> pixel{0x000000};
-    MacroEngine engine([&log] { return std::make_unique<SharedSink>(log); },
-                       [] { return std::make_unique<RealClock>(); },
-                       {},
-                       [&pixel] { return std::make_unique<FakeScreenSampler>(pixel); });
-
-    ColorTrigger matchOnce{};
-    matchOnce.rgb         = 0xFF3B30;
-    matchOnce.tolerance   = 5;
-    matchOnce.whenMatches = true;
-    matchOnce.once        = true;
-
-    ColorTrigger differOnce{};
-    differOnce.rgb         = 0x000000;
-    differOnce.tolerance   = 2;
-    differOnce.whenMatches = false;
-    differOnce.once        = true;
-
-    engine.SetMacros({
-        EngineMacro("on_red", matchOnce, {Tap('A')}),
-        EngineMacro("not_black", differOnce, {Tap('B')}),
-    });
-    engine.SetEnabled(true);
-
-    // Initially black (0x000000): neither on_red nor not_black should fire
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-    CADENCE_CHECK(log.Count("key 65 up") == 0 && log.Count("key 66 up") == 0, "Neither color trigger fires before change");
-
-    // Suspend while changing to red: nothing should fire while Cadence has focus
-    engine.SetInputSuspended(true);
-    pixel.store(0xFF3B30, std::memory_order_release);
-    std::this_thread::sleep_for(std::chrono::milliseconds(80));
-    CADENCE_CHECK(log.Count("key 65 up") == 0 && log.Count("key 66 up") == 0, "Suspended color watcher fires nothing");
-
-    // Resume: both on_red (matches red) and not_black (differs from black) fire exactly once
-    engine.SetInputSuspended(false);
-    CADENCE_CHECK(WaitFor([&] { return log.Count("key 65 up") == 1 && log.Count("key 66 up") == 1; }),
-                  "Match and Differ color triggers fire once when condition becomes true");
-
-    // Staying red must NOT refire while once == true
-    std::this_thread::sleep_for(std::chrono::milliseconds(90));
-    CADENCE_CHECK(log.Count("key 65 up") == 1 && log.Count("key 66 up") == 1, "Once-per-change does not refire while steady");
-
-    // Return to black, wait for watcher to observe reset, then go red again -> fires a second time
-    pixel.store(0x000000, std::memory_order_release);
-    std::this_thread::sleep_for(std::chrono::milliseconds(90));
-    pixel.store(0xF83B30, std::memory_order_release); // within 5% tolerance of 0xFF3B30
-    CADENCE_CHECK(WaitFor([&] { return log.Count("key 65 up") == 2 && log.Count("key 66 up") == 2; }),
-                  "Leaving and re-entering target color within tolerance fires again");
-
-    engine.SetEnabled(false);
 }

@@ -3,9 +3,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <chrono>
-#include <condition_variable>
-#include <cstdlib>
 #include <optional>
 
 namespace cadence::macro {
@@ -77,36 +74,13 @@ uint16_t MouseInputCode(MouseInput input) noexcept {
 }
 
 bool HasUsableTrigger(const Macro& macro) noexcept {
-    return TriggerOf(macro).has_value() || std::holds_alternative<ColorTrigger>(macro.trigger);
+    return TriggerOf(macro).has_value();
 }
 
-uint8_t ColorDiffPercent(uint32_t actualRgb, uint32_t targetRgb) noexcept {
-    const int dr = std::abs(static_cast<int>((actualRgb >> 16) & 0xFFu) - static_cast<int>((targetRgb >> 16) & 0xFFu));
-    const int dg = std::abs(static_cast<int>((actualRgb >> 8)  & 0xFFu) - static_cast<int>((targetRgb >> 8)  & 0xFFu));
-    const int db = std::abs(static_cast<int>(actualRgb & 0xFFu)         - static_cast<int>(targetRgb & 0xFFu));
-    const int maxDiff = std::max({dr, dg, db});
-    return static_cast<uint8_t>((maxDiff * 100 + 127) / 255);
-}
-
-bool ColorWithinTolerance(uint32_t actualRgb, uint32_t targetRgb, uint8_t tolerancePct) noexcept {
-    const int tol = (static_cast<int>(std::min<uint8_t>(tolerancePct, 100)) * 255 + 50) / 100;
-    const int ar  = static_cast<int>((actualRgb >> 16) & 0xFFu);
-    const int ag  = static_cast<int>((actualRgb >> 8)  & 0xFFu);
-    const int ab  = static_cast<int>(actualRgb & 0xFFu);
-    const int tr  = static_cast<int>((targetRgb >> 16) & 0xFFu);
-    const int tg  = static_cast<int>((targetRgb >> 8)  & 0xFFu);
-    const int tb  = static_cast<int>(targetRgb & 0xFFu);
-    return std::abs(ar - tr) <= tol && std::abs(ag - tg) <= tol && std::abs(ab - tb) <= tol;
-}
-
-MacroEngine::MacroEngine(SinkFactory sinks, ClockFactory clocks, Listener onRunningChanged, SamplerFactory samplers)
-    : m_sinkFactory(std::move(sinks)),
-      m_clockFactory(std::move(clocks)),
-      m_listener(std::move(onRunningChanged)),
-      m_samplerFactory(std::move(samplers)) {}
+MacroEngine::MacroEngine(SinkFactory sinks, ClockFactory clocks, Listener onRunningChanged)
+    : m_sinkFactory(std::move(sinks)), m_clockFactory(std::move(clocks)), m_listener(std::move(onRunningChanged)) {}
 
 MacroEngine::~MacroEngine() {
-    StopColorWatcher();
     for (auto& slot : m_slots) {
         if (slot->worker.joinable()) slot->worker.request_stop();
     }
@@ -126,87 +100,7 @@ void MacroEngine::Notify() const {
     if (m_listener) m_listener();
 }
 
-void MacroEngine::StopColorWatcher() {
-    if (m_colorThread.joinable()) {
-        m_colorThread.request_stop();
-        m_colorThread.join();
-    }
-}
-
-void MacroEngine::RefreshColorWatcher() {
-    StopColorWatcher();
-    if (!m_enabled || !m_samplerFactory) return;
-    bool anyColor = false;
-    for (const auto& slot : m_slots) {
-        if (slot->macro.enabled && std::holds_alternative<ColorTrigger>(slot->macro.trigger)) {
-            anyColor = true;
-            break;
-        }
-    }
-    if (!anyColor) return;
-    m_colorThread = std::jthread([this](std::stop_token stop) { ColorWatchLoop(stop); });
-}
-
-void MacroEngine::ColorWatchLoop(std::stop_token stop) {
-    auto sampler = m_samplerFactory ? m_samplerFactory() : nullptr;
-    if (!sampler) return;
-
-    uint16_t maxHz = 30;
-    for (const auto& slot : m_slots) {
-        if (slot->macro.enabled) {
-            if (const auto* ct = std::get_if<ColorTrigger>(&slot->macro.trigger)) {
-                maxHz = std::max(maxHz, SanitizeColorPollHz(ct->pollHz));
-            }
-        }
-    }
-    const auto sleepStep = std::chrono::milliseconds(std::max<int>(4, 1000 / static_cast<int>(maxHz)));
-
-    std::mutex waitMtx;
-    std::condition_variable_any cv;
-
-    while (!stop.stop_requested()) {
-        if (!m_suspended.load(std::memory_order_acquire)) {
-            const auto now = std::chrono::steady_clock::now();
-            for (auto& slot : m_slots) {
-                if (stop.stop_requested()) return;
-                if (!slot->macro.enabled) continue;
-                const auto* ct = std::get_if<ColorTrigger>(&slot->macro.trigger);
-                if (!ct) continue;
-                if (now < slot->nextColorSample) continue;
-                const uint16_t hz = SanitizeColorPollHz(ct->pollHz);
-                slot->nextColorSample = now + std::chrono::milliseconds(std::max<int>(4, 1000 / static_cast<int>(hz)));
-
-                const ColorSampleQuery q{ct->x, ct->y, ct->useCursor, ct->windowRelative, ct->xPct, ct->yPct};
-                const auto rgb = sampler->SampleRgb(q);
-                if (!rgb) continue;
-
-                const bool matched = ColorWithinTolerance(*rgb, ct->rgb, ct->tolerance);
-                const bool cond    = ct->whenMatches ? matched : !matched;
-
-                if (ct->once) {
-                    const bool edge = cond && !slot->colorWasMatched;
-                    slot->colorWasMatched = cond;
-                    if (edge && !slot->running.load(std::memory_order_acquire)) {
-                        StartSlot(*slot, 1);
-                    }
-                } else {
-                    slot->colorWasMatched = cond;
-                    if (cond && !slot->running.load(std::memory_order_acquire)) {
-                        StartSlot(*slot, 1);
-                    }
-                }
-            }
-        }
-
-        std::unique_lock lock(waitMtx);
-        cv.wait_for(lock, stop, sleepStep, [] { return false; });
-    }
-}
-
 void MacroEngine::SetMacros(const std::vector<Macro>& macros) {
-    // Stop color watcher before modifying m_slots so slot pointers stay immutable while it runs
-    StopColorWatcher();
-
     std::vector<std::unique_ptr<Slot>> next;
     next.reserve(macros.size());
     for (const Macro& m : macros) {
@@ -230,7 +124,6 @@ void MacroEngine::SetMacros(const std::vector<Macro>& macros) {
         StopSlot(*old, true); // joined before the slot it works on is destroyed
     }
     m_slots = std::move(next);
-    RefreshColorWatcher();
     if (stoppedAny) Notify();
 }
 
@@ -238,15 +131,8 @@ void MacroEngine::SetEnabled(bool enabled) {
     if (m_enabled == enabled) return;
     m_enabled = enabled;
     if (!enabled) {
-        StopColorWatcher();
         StopAll();
-        for (auto& slot : m_slots) {
-            slot->releaseArmed    = false;
-            slot->colorWasMatched = false;
-            slot->nextColorSample = {};
-        }
-    } else {
-        RefreshColorWatcher();
+        for (auto& slot : m_slots) slot->releaseArmed = false;
     }
     Notify();
 }
@@ -282,6 +168,8 @@ void MacroEngine::OnInput(const InputEvent& event) {
         return;
     }
 
+    // Among the macros on this key, the ones requiring the most of the held modifiers win:
+    // with Ctrl held, Ctrl+H fires instead of plain H; without it, plain H fires even while Shift is held.
     const uint8_t held = HeldModifiers();
     int best = -1;
     for (const auto& slot : m_slots) {
@@ -305,11 +193,12 @@ void MacroEngine::HandlePress(Slot& slot, bool fromWheel) {
     const auto t = TriggerOf(slot.macro);
     if (!t) return;
     TriggerMode mode = t->mode;
+    // A wheel notch has no "held" state: Hold and On release behave like On press
     if (fromWheel && (mode == TriggerMode::Hold || mode == TriggerMode::OnRelease)) mode = TriggerMode::OnPress;
 
-    const bool running   = slot.running.load(std::memory_order_acquire);
-    const bool suspended = m_suspended.load(std::memory_order_acquire);
-    if (suspended) {
+    const bool running = slot.running.load(std::memory_order_acquire);
+    if (m_suspended) {
+        // Cadence has focus: nothing starts, but a looping macro can still be switched off with its own key
         if (mode == TriggerMode::Toggle && running) StopSlot(slot, false);
         return;
     }
@@ -342,7 +231,7 @@ void MacroEngine::HandleRelease(Slot& slot) {
         StopSlot(slot, false);
     } else if (t->mode == TriggerMode::OnRelease && slot.releaseArmed) {
         slot.releaseArmed = false;
-        if (m_suspended.load(std::memory_order_acquire)) return;
+        if (m_suspended) return; // pressed in the game, released over Cadence: would type into Cadence
         const bool running = slot.running.load(std::memory_order_acquire);
         if (!running) {
             StartSlot(slot, 1);
@@ -354,50 +243,32 @@ void MacroEngine::HandleRelease(Slot& slot) {
 }
 
 void MacroEngine::StartSlot(Slot& slot, uint64_t loops) {
-    for (;;) {
-        std::jthread oldWorker;
-        {
-            std::scoped_lock lock(m_slotMtx);
-            if (slot.worker.joinable()) {
-                oldWorker = std::move(slot.worker);
-            } else {
-                const uint64_t seed = NextSeed(m_seed);
-                slot.running.store(true, std::memory_order_release);
-                Slot* s = &slot;
-                slot.worker = std::jthread([this, s, loops, seed](std::stop_token stop) {
-                    if (!s->sink)  s->sink  = m_sinkFactory();
-                    if (!s->clock) s->clock = m_clockFactory();
-                    RunResult result{};
-                    if (s->sink && s->clock) {
-                        MacroRunner runner(*s->sink, *s->clock, seed);
-                        result = runner.Run(s->macro, loops, stop);
-                    }
-                    s->failedInputs.store(result.failedInputs, std::memory_order_release);
-                    s->running.store(false, std::memory_order_release);
-                    Notify();
-                });
-                break;
-            }
-        }
-        oldWorker.request_stop();
-        oldWorker.join();
+    if (slot.worker.joinable()) {
+        slot.worker.request_stop();
+        slot.worker.join();
     }
+    slot.running.store(true, std::memory_order_release);
+    const uint64_t seed = NextSeed(m_seed);
+    Slot* s = &slot;
+    slot.worker = std::jthread([this, s, loops, seed](std::stop_token stop) {
+        if (!s->sink)  s->sink  = m_sinkFactory();
+        if (!s->clock) s->clock = m_clockFactory();
+        RunResult result{};
+        if (s->sink && s->clock) {
+            MacroRunner runner(*s->sink, *s->clock, seed);
+            result = runner.Run(s->macro, loops, stop);
+        }
+        s->failedInputs.store(result.failedInputs, std::memory_order_release);
+        s->running.store(false, std::memory_order_release);
+        Notify();
+    });
     Notify();
 }
 
 void MacroEngine::StopSlot(Slot& slot, bool wait) {
-    std::jthread toJoin;
-    {
-        std::scoped_lock lock(m_slotMtx);
-        if (!slot.worker.joinable()) return;
-        slot.worker.request_stop();
-        if (wait) {
-            toJoin = std::move(slot.worker);
-        }
-    }
-    if (toJoin.joinable()) {
-        toJoin.join();
-    }
+    if (!slot.worker.joinable()) return;
+    slot.worker.request_stop();
+    if (wait) slot.worker.join();
 }
 
 void MacroEngine::Start(std::string_view id, uint64_t loops) {
