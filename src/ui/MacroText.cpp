@@ -73,7 +73,9 @@ std::wstring MouseButtonLabel(macro::MouseButtonId button) {
 std::wstring TriggerLabel(const macro::Macro& m) {
     if (const auto* k = std::get_if<macro::KeyTrigger>(&m.trigger)) return KeyName(k->vk, k->modifiers);
     if (const auto* t = std::get_if<macro::MouseTrigger>(&m.trigger)) return ModifierPrefix(t->modifiers) + MouseInputLabel(t->input);
-    if (std::holds_alternative<macro::ColorTrigger>(m.trigger)) return L"Color";
+    if (const auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
+        return std::format(L"Color #{:06X}", c->rgb & 0xFFFFFFu);
+    }
     return L"No trigger";
 }
 

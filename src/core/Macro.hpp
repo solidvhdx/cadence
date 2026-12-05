@@ -132,13 +132,16 @@ struct MouseTrigger {
 };
 
 struct ColorTrigger {
-    int32_t  x           = 0;
-    int32_t  y           = 0;
-    bool     useCursor   = false;             // read the pixel under the mouse instead of (x, y)
-    uint32_t rgb         = 0;                 // 0xRRGGBB
-    uint8_t  tolerance   = 0;                 // percent
-    bool     whenMatches = true;              // false: fires while the color does not match
-    bool     once        = false;             // once per change instead of repeating
+    int32_t  x              = 0;
+    int32_t  y              = 0;
+    bool     useCursor      = false;             // read the pixel under the mouse instead of (x, y)
+    uint32_t rgb            = 0;                 // 0xRRGGBB
+    uint8_t  tolerance      = 0;                 // percent
+    bool     whenMatches    = true;              // false: fires while the color does not match
+    bool     once           = false;             // once per change instead of repeating
+    bool     windowRelative = false;             // true: sample at (xPct, yPct) of the foreground client area
+    double   xPct           = 0.5;               // 0.0..1.0 relative X inside foreground window client rect
+    double   yPct           = 0.5;               // 0.0..1.0 relative Y inside foreground window client rect
 };
 
 using Trigger = std::variant<NoTrigger, KeyTrigger, MouseTrigger, ColorTrigger>;

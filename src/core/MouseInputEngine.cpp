@@ -42,6 +42,36 @@ void MouseInputEngine::ApplyAbsoluteVirtualCoords(MOUSEINPUT& mi, int32_t screen
     mi.dwFlags |= MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
 }
 
+bool MouseInputEngine::MoveTo(int32_t screenX, int32_t screenY, bool microWiggle) noexcept {
+    INPUT inputs[2]{};
+    UINT count = 0;
+
+    if (microWiggle) {
+        const int vx       = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        const int32_t preX = (screenX > vx) ? (screenX - 1) : (screenX + 1);
+        const LONG nudgeDx = (screenX > vx) ? 1 : -1;
+
+        inputs[count].type           = INPUT_MOUSE;
+        inputs[count].mi.dwExtraInfo = kCadenceInjectedTag;
+        ApplyAbsoluteVirtualCoords(inputs[count].mi, preX, screenY);
+        ++count;
+
+        inputs[count].type           = INPUT_MOUSE;
+        inputs[count].mi.dx          = nudgeDx;
+        inputs[count].mi.dy          = 0;
+        inputs[count].mi.dwFlags     = MOUSEEVENTF_MOVE;
+        inputs[count].mi.dwExtraInfo = kCadenceInjectedTag;
+        ++count;
+    } else {
+        inputs[0].type           = INPUT_MOUSE;
+        inputs[0].mi.dwExtraInfo = kCadenceInjectedTag;
+        ApplyAbsoluteVirtualCoords(inputs[0].mi, screenX, screenY);
+        count = 1;
+    }
+
+    return SendInput(count, inputs, sizeof(INPUT)) == count;
+}
+
 bool MouseInputEngine::SendDown(MouseButton button, CursorMode cursorMode, int32_t lockX, int32_t lockY, bool microWiggle) noexcept {
     INPUT inputs[3]{};
     UINT count = 0;

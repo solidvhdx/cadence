@@ -31,7 +31,9 @@ struct MacroEditorHost {
     std::function<const wchar_t*(const HotkeyBinding&)> reservedBy;
     // The next left click anywhere on screen, for picking a position; the second function is told about Esc
     std::function<void(std::function<void(POINT)>, std::function<void()>)> pickPoint;
-    std::function<void()>                                                  cancelPick;
+    // The next left click anywhere on screen, capturing position, RGB color (0xRRGGBB) and window-relative percentages
+    std::function<void(std::function<void(POINT, uint32_t, double, double)>, std::function<void()>)> pickColor;
+    std::function<void()>                                                                            cancelPick;
 };
 
 class MacroEditor {
@@ -170,6 +172,7 @@ private:
     void CopySelection(bool cut);
     void Paste();
     void PickPosition();
+    void PickColorTrigger();
     void CancelPick();
 
     // --- recorder and test run

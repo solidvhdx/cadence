@@ -54,8 +54,15 @@ CADENCE_TEST(ConfigRoundTrip) {
     orig.cps.pattern           = ClickPattern::CustomBurst;
     orig.cps.burstCount        = 4;
     orig.cps.cursorMode        = CursorMode::LockedPoint;
+    orig.cps.coordSpace        = CoordSpace::WindowRelative;
     orig.cps.lockX             = 1234;
     orig.cps.lockY             = 567;
+    orig.cps.lockPoints        = {ClickPoint{1234, 567, 0.25, 0.75}, ClickPoint{800, 600, 0.50, 0.40}};
+    orig.cps.clickRadiusPx     = 7;
+    orig.cps.hoverSettle       = true;
+    orig.cps.stopOnMouseMove   = true;
+    orig.cps.altKeyEnabled     = true;
+    orig.cps.altKeyVk          = 'F';
     orig.cps.hotkey            = {HotkeySource::Mouse, VK_XBUTTON2};
     orig.cps.lockedMicroWiggle = false;
 
@@ -63,20 +70,33 @@ CADENCE_TEST(ConfigRoundTrip) {
     orig.kps.targetVk        = 'Q';
     orig.kps.modCtrl         = true;
     orig.kps.modShift        = true;
-    orig.kps.inputMode       = KeyInputMode::Sequence;
+    orig.kps.inputMode       = KeyInputMode::HoldCycle;
     orig.kps.sequenceVks     = {'1', '2', '3', '4', 'E'};
     orig.kps.pressDurationMs = 45;
+    orig.kps.holdCycleMs     = 1350;
+    orig.kps.gapCycleMs      = 220;
     orig.kps.dispatchMethod  = KeyDispatchMethod::VirtualKey;
     orig.kps.hotkey          = {HotkeySource::Keyboard, VK_F8};
 
-    orig.settings.stopOnSelfFocus   = true;
-    orig.settings.hybridQpcTimer    = true;
-    orig.settings.targetWindowLock  = true;
-    orig.settings.targetProcessName = "RobloxPlayerBeta.exe";
-    orig.settings.checkForUpdates   = false;
-    orig.settings.macrosOnStart     = true;
-    orig.settings.macroToggleHotkey = {HotkeySource::Mouse, VK_XBUTTON1};
-    orig.settings.showMacros        = true;
+    orig.settings.stopOnSelfFocus      = true;
+    orig.settings.hybridQpcTimer       = true;
+    orig.settings.targetWindowLock     = true;
+    orig.settings.targetAutoRoblox     = true;
+    orig.settings.targetProcessName    = "RobloxPlayerBeta.exe";
+    orig.settings.robloxMode           = true;
+    orig.settings.targetFps            = 120;
+    orig.settings.frameSafeGuard       = true;
+    orig.settings.parallelCpsKps       = true;
+    orig.settings.miniHudEnabled       = true;
+    orig.settings.miniHudCorner        = HudCorner::BottomRight;
+    orig.settings.audioTickEnabled     = true;
+    orig.settings.keepAliveEnabled     = true;
+    orig.settings.keepAliveVk          = VK_SPACE;
+    orig.settings.keepAliveIntervalMin = 15;
+    orig.settings.checkForUpdates      = false;
+    orig.settings.macrosOnStart        = true;
+    orig.settings.macroToggleHotkey    = {HotkeySource::Mouse, VK_XBUTTON1};
+    orig.settings.showMacros           = true;
 
     ProfileManager pm(orig);
     pm.CreateFromCurrent("Unit Test Preset");
@@ -93,15 +113,29 @@ CADENCE_TEST(ConfigRoundTrip) {
     CADENCE_CHECK(std::abs(loaded.cps.rateCps - 17.5) < 0.01, "CPS rate preserved independently");
     CADENCE_CHECK(loaded.cps.button == MouseButton::Right, "CPS mouse button preserved");
     CADENCE_CHECK(loaded.cps.pattern == ClickPattern::CustomBurst, "CPS pattern preserved");
+    CADENCE_CHECK(loaded.cps.coordSpace == CoordSpace::WindowRelative, "CPS coordSpace preserved");
     CADENCE_CHECK(loaded.cps.lockX == 1234 && loaded.cps.lockY == 567, "CPS locked coords preserved");
+    CADENCE_CHECK(loaded.cps.lockPoints.size() == 2 && std::abs(loaded.cps.lockPoints[0].xPct - 0.25) < 0.001 &&
+                  std::abs(loaded.cps.lockPoints[1].yPct - 0.40) < 0.001, "CPS multi-point list preserved");
+    CADENCE_CHECK(loaded.cps.clickRadiusPx == 7 && loaded.cps.hoverSettle && loaded.cps.stopOnMouseMove,
+                  "CPS radius, hover settle and stop-on-move preserved");
+    CADENCE_CHECK(loaded.cps.altKeyEnabled && loaded.cps.altKeyVk == 'F', "CPS dual-input alt key preserved");
     CADENCE_CHECK(!loaded.cps.lockedMicroWiggle, "CPS micro-wiggle flag preserved");
     CADENCE_CHECK(loaded.cps.hotkey == orig.cps.hotkey, "CPS mouse X2 hotkey preserved");
     CADENCE_CHECK(std::abs(loaded.kps.rateKps - 22.0) < 0.01, "KPS rate preserved independently");
+    CADENCE_CHECK(loaded.kps.inputMode == KeyInputMode::HoldCycle && loaded.kps.holdCycleMs == 1350 &&
+                  loaded.kps.gapCycleMs == 220, "KPS hold cycle preserved");
     CADENCE_CHECK(loaded.kps.targetVk == 'Q' && loaded.kps.modCtrl && loaded.kps.modShift, "KPS chord preserved");
     CADENCE_CHECK(loaded.kps.sequenceVks.size() == 5 && loaded.kps.sequenceVks[4] == 'E', "KPS sequence preserved");
     CADENCE_CHECK(loaded.settings.stopOnSelfFocus, "Self-focus safety setting preserved");
-    CADENCE_CHECK(loaded.settings.targetWindowLock && loaded.settings.targetProcessName == "RobloxPlayerBeta.exe",
-                  "Target window lock preserved");
+    CADENCE_CHECK(loaded.settings.targetWindowLock && loaded.settings.targetAutoRoblox &&
+                  loaded.settings.targetProcessName == "RobloxPlayerBeta.exe", "Target window lock & Auto-Roblox preserved");
+    CADENCE_CHECK(loaded.settings.robloxMode && loaded.settings.targetFps == 120 && loaded.settings.frameSafeGuard &&
+                  loaded.settings.parallelCpsKps, "Roblox Mode, FPS, Frame-Safe Guard & Parallel preserved");
+    CADENCE_CHECK(loaded.settings.miniHudEnabled && loaded.settings.miniHudCorner == HudCorner::BottomRight &&
+                  loaded.settings.audioTickEnabled, "Mini-HUD & Audio cue settings preserved");
+    CADENCE_CHECK(loaded.settings.keepAliveEnabled && loaded.settings.keepAliveVk == VK_SPACE &&
+                  loaded.settings.keepAliveIntervalMin == 15, "Keep-Alive settings preserved");
     CADENCE_CHECK(!loaded.settings.checkForUpdates, "checkForUpdates setting preserved");
     CADENCE_CHECK(loaded.settings.macrosOnStart && loaded.settings.showMacros &&
                   loaded.settings.macroToggleHotkey == orig.settings.macroToggleHotkey, "Macro settings preserved");
@@ -138,13 +172,30 @@ CADENCE_TEST(ConfigSequenceAndCoordsCapped) {
     }
     seq += "]";
 
+    std::string pts = "[";
+    for (int i = 0; i < 16; ++i) {
+        if (i > 0) pts += ",";
+        pts += R"({"x":99999999,"y":-99999999,"xPct":9.5,"yPct":-4.0})";
+    }
+    pts += "]";
+
     AppConfig cfg{};
-    CADENCE_REQUIRE(ConfigManager::Deserialize(R"({"kps":{"sequenceVks":)" + seq +
-                                                   R"(},"cps":{"lockX":2147483647,"lockY":-2147483648}})", cfg),
+    CADENCE_REQUIRE(ConfigManager::Deserialize(
+                        R"({"kps":{"sequenceVks":)" + seq + R"(,"holdCycleMs":999999,"gapCycleMs":999999},"cps":{"lockX":2147483647,"lockY":-2147483648,"clickRadiusPx":999,"altKeyVk":0,"lockPoints":)" +
+                            pts + R"(},"settings":{"targetFps":999,"keepAliveIntervalMin":999,"keepAliveVk":0}})",
+                        cfg),
                     "Config with oversized values parses");
     CADENCE_CHECK(cfg.kps.sequenceVks.size() == kMaxSequenceKeys, "KPS sequence capped to the UI limit");
     CADENCE_CHECK(!cfg.kps.sequenceVks.empty() && cfg.kps.sequenceVks.front() == 65, "Out-of-range sequence value skipped");
     CADENCE_CHECK(cfg.cps.lockX == 1'000'000 && cfg.cps.lockY == -1'000'000, "Locked coordinates clamped");
+    CADENCE_CHECK(cfg.cps.lockPoints.size() == kMaxClickPoints, "Multi-point list capped to kMaxClickPoints");
+    CADENCE_CHECK(!cfg.cps.lockPoints.empty() && cfg.cps.lockPoints[0].x == 1'000'000 &&
+                  cfg.cps.lockPoints[0].y == -1'000'000 && cfg.cps.lockPoints[0].xPct == 1.0 &&
+                  cfg.cps.lockPoints[0].yPct == 0.0, "ClickPoint coords & percentages clamped");
+    CADENCE_CHECK(cfg.cps.clickRadiusPx == 20 && cfg.cps.altKeyVk == 'F', "Radius clamped and invalid altKeyVk defaulted");
+    CADENCE_CHECK(cfg.kps.holdCycleMs == 60000 && cfg.kps.gapCycleMs == 60000, "KPS hold/gap cycle clamped to 60s");
+    CADENCE_CHECK(cfg.settings.targetFps == 0 && cfg.settings.keepAliveIntervalMin == 60 &&
+                  cfg.settings.keepAliveVk == VK_SPACE, "Invalid FPS, Keep-Alive interval and key sanitized");
 }
 
 CADENCE_TEST(ConfigLoadErrorsAndBackup) {
@@ -246,6 +297,33 @@ CADENCE_TEST(ProfileImportPreviewAndAdd) {
 
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
+}
+
+CADENCE_TEST(RobloxFrameSafeMath) {
+    CADENCE_CHECK(SanitizeTargetFps(0u) == 0u && SanitizeTargetFps(60u) == 60u && SanitizeTargetFps(120u) == 120u &&
+                  SanitizeTargetFps(144u) == 144u && SanitizeTargetFps(240u) == 240u, "Valid target FPS presets accepted");
+    CADENCE_CHECK(SanitizeTargetFps(75u) == 0u && SanitizeTargetFps(999u) == 0u,
+                  "Invalid target FPS values reset to 0 (Off)");
+
+    CADENCE_CHECK(MinFrameHoldMs(0u) == 1u, "Off target FPS uses 1 ms minimum hold");
+    CADENCE_CHECK(MinFrameHoldMs(60u) == 19u, "60 FPS min frame hold = ceil(1000/60) + 2 = 19 ms");
+    CADENCE_CHECK(MinFrameHoldMs(120u) == 11u, "120 FPS min frame hold = ceil(1000/120) + 2 = 11 ms");
+    CADENCE_CHECK(MinFrameHoldMs(240u) == 7u, "240 FPS min frame hold = ceil(1000/240) + 2 = 7 ms");
+
+    CADENCE_CHECK(SafeMaxPollingRate(0u) == 500u, "Off FPS allows full 500 CPS rate");
+    CADENCE_CHECK(SafeMaxPollingRate(60u) == 26u, "60 FPS safe polling ceiling = 26 CPS");
+    CADENCE_CHECK(SafeMaxPollingRate(120u) == 45u, "120 FPS safe polling ceiling = 45 CPS");
+    CADENCE_CHECK(SafeMaxPollingRate(240u) == 71u, "240 FPS safe polling ceiling = 71 CPS");
+
+    AppConfig cfg{};
+    ProfileManager pm(cfg);
+    CADENCE_REQUIRE(pm.FindById("roblox-clash") != nullptr && pm.FindById("roblox-ui") != nullptr,
+                    "Built-in Roblox presets exist");
+    CADENCE_CHECK(pm.ActivateProfile("roblox-clash"), "Activate Blade Ball Clash preset");
+    CADENCE_CHECK(cfg.activeMode == OperatingMode::CPS && cfg.cps.altKeyEnabled && cfg.cps.altKeyVk == 'F',
+                  "Blade Ball Clash enables LMB <-> F dual-input");
+    CADENCE_CHECK(cfg.settings.robloxMode && cfg.settings.targetWindowLock && cfg.settings.targetAutoRoblox,
+                  "Roblox-tagged preset enables Roblox Mode and Auto-Roblox target lock");
 }
 
 // ---------------------------------------------------------------------------

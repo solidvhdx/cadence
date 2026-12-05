@@ -8,8 +8,10 @@
 #include "core/ProfileManager.hpp"
 #include "core/Types.hpp"
 #include "core/UpdateChecker.hpp"
+#include "ui/AudioCue.hpp"
 #include "ui/D2DRenderer.hpp"
 #include "ui/MacroEditor.hpp"
+#include "ui/MiniHudWindow.hpp"
 
 #include <shellapi.h>
 
@@ -62,15 +64,18 @@ private:
     enum class CaptureKind : uint8_t {
         None = 0,
         ModeHotkey,
+        CpsAltKey,
         KpsTargetKey,
         KpsSeqAppend,
         PanicHotkey,
-        MacroToggleHotkey
+        MacroToggleHotkey,
+        KeepAliveKey
     };
 
     enum class PickKind : uint8_t {
         None = 0,
         LockedCoords,
+        LockedCoordsAdd,
         TargetWindow
     };
 
@@ -90,8 +95,10 @@ private:
     static constexpr UINT WM_APP_UPDATE_DONE      = WM_APP + 4;
     static constexpr UINT WM_APP_MACRO_STATE      = WM_APP + 5;
     static constexpr UINT WM_APP_EDITOR_CLOSED    = WM_APP + 6;
-    static constexpr UINT_PTR kTimerAnim       = 1;
-    static constexpr UINT_PTR kTimerTelemetry  = 2;
+    static constexpr UINT_PTR kTimerAnim        = 1;
+    static constexpr UINT_PTR kTimerTelemetry   = 2;
+    static constexpr UINT_PTR kTimerKeepAlive   = 3;
+    static constexpr UINT_PTR kTimerKeepAliveUp = 4;
 
     static LRESULT CALLBACK StaticWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam);
     LRESULT WndProc(UINT msg, WPARAM wParam, LPARAM lParam);
@@ -121,7 +128,11 @@ private:
     void RequestRender();
     void StartAnimTimer();
     void UpdateTelemetryTimer();
+    void UpdateKeepAliveTimer();
+    void HandleKeepAliveTick();
+    void UpdateMiniHud();
     void StepAnimations();
+    bool TryQuickSwitchProfile(uint16_t vk);
 
     // Rendering (Precision Craft)
     void Render(HDC paintDc = nullptr);
@@ -225,13 +236,21 @@ private:
     EngineController                m_engine;
     HotkeyManager                   m_hotkeys;
     D2DRenderer                     m_renderer;
+    MiniHudWindow                   m_miniHud;
+    AudioCue                        m_audioCue;
+    KeyboardInputEngine             m_keepAliveKeyboard;
+    bool                            m_keepAliveKeyDown = false;
+    uint64_t                        m_lastKeepAliveMs  = 0;
+    bool                            m_wasAnyActive     = false;
     TelemetrySnapshot               m_telemetry{};
 
     // UI transient state
-    ViewTab      m_tab          = ViewTab::Controls;
-    bool         m_advancedOpen = false;
-    bool         m_profileOpen  = false;
-    int          m_profileScroll = 0;
+    ViewTab      m_tab            = ViewTab::Controls;
+    bool         m_advancedOpen   = false;
+    bool         m_profileOpen    = false;
+    int          m_profileScroll  = 0;
+    int          m_settingsScroll = 0;
+    float        m_settingsMaxScroll = 0.0f;
     PickKind     m_pickKind     = PickKind::None;
     CaptureKind  m_captureKind  = CaptureKind::None;
     DragSlider   m_dragSlider   = DragSlider::None;

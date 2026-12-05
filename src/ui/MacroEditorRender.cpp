@@ -403,43 +403,136 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
     if (const auto* t = std::get_if<macro::MouseTrigger>(&m_draft.trigger)) {
         binding = HotkeyBinding{HotkeySource::Mouse, macro::MouseInputCode(t->input)};
     }
+    const auto* ct = std::get_if<macro::ColorTrigger>(&m_draft.trigger);
     const wchar_t* reserved = (binding && m_host.reservedBy) ? m_host.reservedBy(*binding) : nullptr;
     if (capturing) {
         Caption(x0 + pad, y, cw, L"Esc cancels. Left and right click are in the menu", ThemeTokens::kTextSecondary);
     } else if (reserved) {
         Caption(x0 + pad, y, cw, std::wstring(L"Used by ") + reserved + L", the macro never sees it", ThemeTokens::kAmber);
-    } else if (std::holds_alternative<macro::ColorTrigger>(m_draft.trigger)) {
-        Caption(x0 + pad, y, cw, L"Color triggers arrive in a later update", ThemeTokens::kAmber);
+    } else if (ct) {
+        Caption(x0 + pad, y, cw, L"Watches pixel at 30 Hz when macros are on", ThemeTokens::kTextSecondary);
     } else if (std::holds_alternative<macro::NoTrigger>(m_draft.trigger)) {
         Caption(x0 + pad, y, cw, L"Without a trigger it runs only from the list", ThemeTokens::kTextSecondary);
     }
     y += 18.0f;
 
-    // Mode
+    // Mode or Color Trigger configuration
     const auto mode = TriggerModeOf(m_draft);
-    Caption(x0 + pad, y, cw, L"MODE", ThemeTokens::kTextMuted);
-    y += 18.0f;
-    Segmented({x0 + pad, y, x1 - pad, y + 28.0f}, {L"Toggle", L"Hold", L"Press", L"Release"}, mode ? static_cast<int>(*mode) : -1,
-              "mode_", [this](int i) {
-                  ModifyMacro([i](macro::Macro& m) {
-                      const auto next = static_cast<macro::TriggerMode>(i);
-                      if (auto* k = std::get_if<macro::KeyTrigger>(&m.trigger); k && k->mode != next) {
-                          k->mode = next;
-                          return true;
-                      }
-                      if (auto* t = std::get_if<macro::MouseTrigger>(&m.trigger); t && t->mode != next) {
-                          t->mode = next;
+    if (ct) {
+        Caption(x0 + pad, y, cw, L"COLOR PIXEL", ThemeTokens::kTextMuted);
+        y += 16.0f;
+
+        const D2D1_RECT_F swatchBox{x0 + pad, y, x1 - pad - 56.0f, y + 28.0f};
+        m_renderer.FillRoundedRect(swatchBox, 7.0f, ThemeTokens::kBgCanvas);
+        m_renderer.DrawRoundedRect(swatchBox, 7.0f,
+                                   (!busy && IsHovered("ct_swatch")) ? ThemeTokens::kHairlineHover : ThemeTokens::kHairline);
+        const D2D1_RECT_F swRc{swatchBox.left + 7.0f, swatchBox.top + 7.0f, swatchBox.left + 21.0f, swatchBox.bottom - 7.0f};
+        m_renderer.FillRoundedRect(swRc, 3.0f, HexColor(ct->rgb & 0xFFFFFFu));
+        m_renderer.DrawRoundedRect(swRc, 3.0f, HexColor(0xFFFFFF, 0.28f));
+        const std::wstring info = ct->windowRelative
+            ? std::format(L"#{:06X} · {:.0f}%,{:.0f}%", ct->rgb & 0xFFFFFFu, ct->xPct * 100.0, ct->yPct * 100.0)
+            : std::format(L"#{:06X} · {},{}", ct->rgb & 0xFFFFFFu, ct->x, ct->y);
+        m_renderer.DrawText(info, {swRc.right + 7.0f, swatchBox.top, swatchBox.right - 6.0f, swatchBox.bottom},
+                            TextStyle::MonoSmall, busy ? ThemeTokens::kTextMuted : ThemeTokens::kTextPrimary);
+        if (!busy) RegisterHit(swatchBox, "ct_swatch", [this]() { PickColorTrigger(); });
+
+        Button({x1 - pad - 50.0f, y, x1 - pad, y + 28.0f}, m_picking ? L"..." : L"Pick", "ct_pick",
+               [this]() { PickColorTrigger(); }, !busy, m_picking);
+        y += 34.0f;
+
+        const float halfW = (cw - 6.0f) * 0.5f;
+        Segmented({x0 + pad, y, x0 + pad + halfW, y + 26.0f}, {L"Win %", L"Screen"}, ct->windowRelative ? 0 : 1, "ct_space_",
+                  [this](int i) {
+                      ModifyMacro([i](macro::Macro& m) {
+                          if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
+                              const bool rel = (i == 0);
+                              if (c->windowRelative == rel) return false;
+                              c->windowRelative = rel;
+                              return true;
+                          }
+                          return false;
+                      });
+                  },
+                  !busy);
+        Segmented({x0 + pad + halfW + 6.0f, y, x1 - pad, y + 26.0f}, {L"Match", L"Differ"}, ct->whenMatches ? 0 : 1, "ct_cond_",
+                  [this](int i) {
+                      ModifyMacro([i](macro::Macro& m) {
+                          if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
+                              const bool match = (i == 0);
+                              if (c->whenMatches == match) return false;
+                              c->whenMatches = match;
+                              return true;
+                          }
+                          return false;
+                      });
+                  },
+                  !busy);
+        y += 32.0f;
+
+        m_renderer.DrawText(L"Tol", {x0 + pad, y, x0 + pad + 26.0f, y + 26.0f}, TextStyle::Caption, ThemeTokens::kTextSecondary);
+        Field({x0 + pad + 28.0f, y, x0 + pad + 88.0f, y + 26.0f}, "f_ctol", std::format(L"{}%", ct->tolerance),
+              std::to_wstring(ct->tolerance), FieldKind::Unsigned, 3,
+              [this](const std::wstring& t) {
+                  const auto v = t.empty() ? std::optional<int64_t>(0) : ParseInt(t);
+                  if (!v) return;
+                  const auto tol = Clamp64<uint8_t>(*v, 0, 100);
+                  ModifyMacro([tol](macro::Macro& m) {
+                      if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger); c && c->tolerance != tol) {
+                          c->tolerance = tol;
                           return true;
                       }
                       return false;
                   });
               },
-              mode.has_value() && !busy);
-    y += 28.0f + 6.0f;
-    if (mode) Caption(x0 + pad, y, cw, ModeHint(*mode), ThemeTokens::kTextSecondary);
-    y += 18.0f + 12.0f;
-    m_renderer.DrawLine(x0 + pad, y, x1 - pad, y, ThemeTokens::kHairlineSoft);
-    y += 14.0f;
+              [this](int n) {
+                  ModifyMacro([n](macro::Macro& m) {
+                      if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
+                          const auto next = Clamp64<uint8_t>(static_cast<int64_t>(c->tolerance) + 2 * n, 0, 100);
+                          if (next == c->tolerance) return false;
+                          c->tolerance = next;
+                          return true;
+                      }
+                      return false;
+                  });
+              });
+        Chip({x0 + pad + 94.0f, y, x1 - pad, y + 26.0f}, L"Once per change", ct->once, "ct_once",
+             busy ? std::function<void()>{} : [this]() {
+                 ModifyMacro([](macro::Macro& m) {
+                     if (auto* c = std::get_if<macro::ColorTrigger>(&m.trigger)) {
+                         c->once = !c->once;
+                         return true;
+                     }
+                     return false;
+                 });
+             });
+        y += 34.0f;
+        m_renderer.DrawLine(x0 + pad, y, x1 - pad, y, ThemeTokens::kHairlineSoft);
+        y += 12.0f;
+    } else {
+        Caption(x0 + pad, y, cw, L"MODE", ThemeTokens::kTextMuted);
+        y += 18.0f;
+        Segmented({x0 + pad, y, x1 - pad, y + 28.0f}, {L"Toggle", L"Hold", L"Press", L"Release"}, mode ? static_cast<int>(*mode) : -1,
+                  "mode_", [this](int i) {
+                      ModifyMacro([i](macro::Macro& m) {
+                          const auto next = static_cast<macro::TriggerMode>(i);
+                          if (auto* k = std::get_if<macro::KeyTrigger>(&m.trigger); k && k->mode != next) {
+                              k->mode = next;
+                              return true;
+                          }
+                          if (auto* t = std::get_if<macro::MouseTrigger>(&m.trigger); t && t->mode != next) {
+                              t->mode = next;
+                              return true;
+                          }
+                          return false;
+                      });
+                  },
+                  mode.has_value() && !busy);
+        y += 28.0f + 6.0f;
+        if (mode) Caption(x0 + pad, y, cw, ModeHint(*mode), ThemeTokens::kTextSecondary);
+        y += 18.0f + 12.0f;
+        m_renderer.DrawLine(x0 + pad, y, x1 - pad, y, ThemeTokens::kHairlineSoft);
+        y += 14.0f;
+    }
 
     // Playback
     Caption(x0 + pad, y, cw, L"PLAYBACK", ThemeTokens::kTextMuted);
@@ -497,7 +590,7 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
           });
     y += 36.0f;
 
-    if (!mode || *mode == macro::TriggerMode::Toggle || *mode == macro::TriggerMode::Hold) {
+    if (!ct && (!mode || *mode == macro::TriggerMode::Toggle || *mode == macro::TriggerMode::Hold)) {
         row(L"Stop after runs");
         Field({fieldL, y, x1 - pad, y + 28.0f}, "f_runs", opt.maxRuns == 0 ? std::wstring(L"Never") : std::to_wstring(opt.maxRuns),
               opt.maxRuns == 0 ? std::wstring() : std::to_wstring(opt.maxRuns), FieldKind::Unsigned, 7,
@@ -519,7 +612,7 @@ void MacroEditor::RenderMacroPanel(float x0, float x1, float y0, float y1) {
                       return true;
                   });
               });
-    } else {
+    } else if (!ct) {
         row(L"If pressed again", x1 - pad - 138.0f);
         Segmented({x1 - pad - 132.0f, y, x1 - pad, y + 28.0f}, {L"Ignore", L"Restart"}, static_cast<int>(opt.retrigger), "rt_",
                   [this](int i) {

@@ -22,19 +22,44 @@ void ProfileManager::EnsureDefaultProfiles() {
     }
 
     Profile def{};
-    def.id   = "default";
-    def.name = "Default";
-    def.mode = OperatingMode::CPS;
-    def.cps  = m_config.cps;
-    def.kps  = m_config.kps;
+    def.id        = "default";
+    def.name      = "Default";
+    def.mode      = OperatingMode::CPS;
+    def.cps       = m_config.cps;
+    def.kps       = m_config.kps;
+    def.quickSlot = 1;
 
-    Profile fastCps = def;
-    fastCps.id              = "butterfly-18";
-    fastCps.name            = "Butterfly 18";
-    fastCps.mode            = OperatingMode::CPS;
-    fastCps.cps.rateCps     = 18.0;
-    fastCps.cps.jitterMs    = 4.0;
-    fastCps.cps.hotkey      = {HotkeySource::Mouse, VK_XBUTTON2};
+    Profile bladeBall = def;
+    bladeBall.id                = "roblox-clash";
+    bladeBall.name              = "Blade Ball Clash";
+    bladeBall.mode              = OperatingMode::CPS;
+    bladeBall.cps.rateCps       = 30.0;
+    bladeBall.cps.button        = MouseButton::Left;
+    bladeBall.cps.altKeyEnabled = true;
+    bladeBall.cps.altKeyVk      = 'F';
+    bladeBall.cps.holdDurationMs = 10;
+    bladeBall.cps.jitterEnabled = false;
+    bladeBall.cps.activation    = ActivationMode::Hold;
+    bladeBall.cps.hotkey        = {HotkeySource::Mouse, VK_XBUTTON1};
+    bladeBall.cps.cursorMode    = CursorMode::FollowCursor;
+    bladeBall.robloxTarget      = true;
+    bladeBall.quickSlot         = 2;
+
+    Profile robloxUi = def;
+    robloxUi.id                 = "roblox-ui";
+    robloxUi.name               = "Roblox UI 60FPS";
+    robloxUi.mode               = OperatingMode::CPS;
+    robloxUi.cps.rateCps        = 24.0;
+    robloxUi.cps.holdDurationMs = 20;
+    robloxUi.cps.jitterEnabled  = true;
+    robloxUi.cps.jitterMs       = 4.0;
+    robloxUi.cps.cursorMode     = CursorMode::LockedPoint;
+    robloxUi.cps.coordSpace     = CoordSpace::WindowRelative;
+    robloxUi.cps.clickRadiusPx  = 3;
+    robloxUi.cps.hoverSettle    = true;
+    robloxUi.cps.stopOnMouseMove = true;
+    robloxUi.robloxTarget       = true;
+    robloxUi.quickSlot          = 3;
 
     Profile mmoKps = def;
     mmoKps.id                 = "skill-spam-e";
@@ -44,9 +69,11 @@ void ProfileManager::EnsureDefaultProfiles() {
     mmoKps.kps.targetVk       = 'E';
     mmoKps.kps.activation     = ActivationMode::Hold;
     mmoKps.kps.hotkey         = {HotkeySource::Keyboard, VK_F7};
+    mmoKps.quickSlot          = 4;
 
     m_config.profiles.push_back(std::move(def));
-    m_config.profiles.push_back(std::move(fastCps));
+    m_config.profiles.push_back(std::move(bladeBall));
+    m_config.profiles.push_back(std::move(robloxUi));
     m_config.profiles.push_back(std::move(mmoKps));
     m_config.activeProfileId = "default";
 }
@@ -75,17 +102,32 @@ bool ProfileManager::ActivateProfile(const std::string& id) {
     } else {
         m_config.kps = p->kps;
     }
+    if (p->robloxTarget) {
+        m_config.settings.robloxMode       = true;
+        m_config.settings.targetWindowLock = true;
+        m_config.settings.targetAutoRoblox = true;
+    }
     return true;
 }
 
 std::string ProfileManager::CreateFromCurrent(const std::string& name) {
     const auto ts = std::chrono::steady_clock::now().time_since_epoch().count();
     Profile p{};
-    p.id   = std::format("prof-{:x}", static_cast<uint64_t>(ts));
-    p.name = name.empty() ? "Custom Preset" : name;
-    p.mode = m_config.activeMode;
-    p.cps  = m_config.cps;
-    p.kps  = m_config.kps;
+    p.id           = std::format("prof-{:x}", static_cast<uint64_t>(ts));
+    p.name         = name.empty() ? "Custom Preset" : name;
+    p.mode         = m_config.activeMode;
+    p.cps          = m_config.cps;
+    p.kps          = m_config.kps;
+    p.robloxTarget = m_config.settings.robloxMode && m_config.settings.targetAutoRoblox;
+    // Assign next unused quickSlot 1..9 if available
+    for (uint8_t slot = 1; slot <= 9; ++slot) {
+        const bool used = std::any_of(m_config.profiles.begin(), m_config.profiles.end(),
+                                      [slot](const Profile& existing) { return existing.quickSlot == slot; });
+        if (!used) {
+            p.quickSlot = slot;
+            break;
+        }
+    }
 
     m_config.profiles.push_back(std::move(p));
     m_config.activeProfileId = m_config.profiles.back().id;
@@ -95,9 +137,10 @@ std::string ProfileManager::CreateFromCurrent(const std::string& name) {
 bool ProfileManager::UpdateActiveProfile() {
     for (auto& p : m_config.profiles) {
         if (p.id == m_config.activeProfileId) {
-            p.mode = m_config.activeMode;
-            p.cps  = m_config.cps;
-            p.kps  = m_config.kps;
+            p.mode         = m_config.activeMode;
+            p.cps          = m_config.cps;
+            p.kps          = m_config.kps;
+            p.robloxTarget = m_config.settings.robloxMode && m_config.settings.targetAutoRoblox;
             return true;
         }
     }

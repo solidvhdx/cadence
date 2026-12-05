@@ -129,6 +129,9 @@ void MainWindow::UpdatePanicFallback() {
 
 void MainWindow::PanicStopAll() {
     m_engine.PanicStop();
+    m_keepAliveKeyboard.ReleaseAll();
+    m_keepAliveKeyDown = false;
+    if (m_hwnd) KillTimer(m_hwnd, kTimerKeepAliveUp);
     m_pendingRunId.clear();
     if (m_editor) m_editor->StopActivity(); // test run and recording
     if (m_macroEngine) {
@@ -136,8 +139,13 @@ void MainWindow::PanicStopAll() {
         m_macroEngine->SetEnabled(false); // stops every macro, held keys and buttons are released by each run
         m_macroEngine->StopAll();         // manual runs as well
     }
+    if (m_config.settings.audioTickEnabled) {
+        m_audioCue.Play(SoundCue::Kill);
+    }
+    m_wasAnyActive = false;
     UpdatePanicFallback();
     UpdateTrayIconState();
+    UpdateMiniHud();
     ShowToast(L"Halted - all inputs released", true);
     RequestRender();
 }
@@ -147,6 +155,7 @@ void MainWindow::SetMacrosEnabled(bool enabled) {
     if (m_macroEngine) m_macroEngine->SetEnabled(enabled);
     UpdatePanicFallback();
     UpdateTrayIconState();
+    UpdateMiniHud();
     ShowToast(enabled ? L"Macros on - triggers are armed" : L"Macros off", !enabled);
     RequestRender();
 }
@@ -155,6 +164,15 @@ bool MainWindow::OnMacroRawInput(bool isMouse, uint16_t code, bool isDown) {
     if (!m_macroEngine) return false;
     // The editor's recorder / key-capture consumes raw input so clicker and macro triggers never fire during it
     if (m_editor && m_editor->HandleRawInput(isMouse, code, isDown)) return true;
+
+    // Quick profile switching via Ctrl+1..9 (works in-game unless typing/capturing)
+    if (!isMouse && isDown && code >= '1' && code <= '9') {
+        const bool ctrlHeld = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0 && (GetAsyncKeyState(VK_MENU) & 0x8000) == 0;
+        const bool typing   = m_editingRate || m_namingProfile || m_searchFocused;
+        if (ctrlHeld && !typing && !m_updateModalOpen && !m_systemDialogOpen && m_captureKind == CaptureKind::None) {
+            if (TryQuickSwitchProfile(code)) return false;
+        }
+    }
     const HotkeyBinding binding{isMouse ? HotkeySource::Mouse : HotkeySource::Keyboard, code};
     if (binding == m_config.settings.macroToggleHotkey) {
         const bool typing = m_editingRate || m_namingProfile || m_searchFocused;
@@ -645,6 +663,26 @@ void MainWindow::OpenMacroEditor(std::optional<size_t> index) {
     host.pickPoint  = [this](std::function<void(POINT)> picked, std::function<void()> cancelled) {
         m_hotkeys.BeginGlobalLeftClickCapture([picked](POINT pt, HWND) { picked(pt); }, std::move(cancelled));
     };
+    host.pickColor  = [this](std::function<void(POINT, uint32_t, double, double)> picked, std::function<void()> cancelled) {
+        m_hotkeys.BeginGlobalLeftClickCapture([picked](POINT pt, HWND targetHwnd) {
+            const uint32_t rgb = macro::Win32ScreenSampler::SampleScreenPixel(pt.x, pt.y).value_or(0);
+            double xPct = 0.5;
+            double yPct = 0.5;
+            if (targetHwnd) {
+                RECT cr{};
+                POINT origin{0, 0};
+                if (GetClientRect(targetHwnd, &cr) && ClientToScreen(targetHwnd, &origin)) {
+                    const int cw = cr.right - cr.left;
+                    const int ch = cr.bottom - cr.top;
+                    if (cw > 0 && ch > 0) {
+                        xPct = std::clamp(static_cast<double>(pt.x - origin.x) / static_cast<double>(cw), 0.0, 1.0);
+                        yPct = std::clamp(static_cast<double>(pt.y - origin.y) / static_cast<double>(ch), 0.0, 1.0);
+                    }
+                }
+            }
+            picked(pt, rgb, xPct, yPct);
+        }, std::move(cancelled));
+    };
     host.cancelPick = [this]() { m_hotkeys.CancelLeftClickCapture(); };
     m_editor = std::make_unique<MacroEditor>(std::move(host));
     if (!m_editor->Open(m_hInstance, m_iconBig, m_iconSmallIdle, m, isNew, m_config.settings.alwaysOnTop)) {
@@ -693,6 +731,17 @@ std::vector<size_t> MainWindow::VisibleMacroIndices() const {
 // Menus, import and export
 // =============================================================================
 void MainWindow::HandleRButtonUp(float dipX, float dipY) {
+    // Allow right-clicking the Dual-Input alt key chip on CPS Controls to rebind the key directly
+    if (!m_macroSide && !m_flipping && !m_updateModalOpen && m_tab == ViewTab::Controls &&
+        m_config.activeMode == OperatingMode::CPS) {
+        for (auto it = m_hits.rbegin(); it != m_hits.rend(); ++it) {
+            if (PtInRectF(it->rect, dipX, dipY) && it->id == "alt_key") {
+                BeginKeyCapture(CaptureKind::CpsAltKey);
+                return;
+            }
+        }
+        return;
+    }
     if (!m_macroSide || m_flipping || m_updateModalOpen || m_macroTab != MacroTab::List) return;
     for (auto it = m_hits.rbegin(); it != m_hits.rend(); ++it) {
         if (!PtInRectF(it->rect, dipX, dipY)) continue;

@@ -1,10 +1,7 @@
 #pragma once
 
-// Runs macros when their triggers fire. Portable C++ (no Windows headers): input sinks and clocks come from
-// factories, so the trigger logic is tested with a recording sink.
-//
-// Threading: every method is called from one thread (the UI thread, which also feeds OnInput from Raw Input).
-// Each running macro has its own worker thread; the listener is called from those threads.
+// Runs macros when their triggers fire. Portable C++ (no Windows headers): input sinks, clocks and screen
+// color samplers come from factories, so all trigger logic is tested deterministically without Win32.
 
 #include "core/Macro.hpp"
 #include "core/MacroRunner.hpp"
@@ -14,6 +11,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -40,18 +39,40 @@ struct InputEvent {
     bool        down   = true;
 };
 
+struct ColorSampleQuery {
+    int32_t x              = 0;
+    int32_t y              = 0;
+    bool    useCursor      = false;
+    bool    windowRelative = false;
+    double  xPct           = 0.5;
+    double  yPct           = 0.5;
+};
+
+// External screen pixel reader for ColorTrigger (implemented via Win32 GDI BitBlt in production, fake in tests)
+class ScreenSampler {
+public:
+    virtual ~ScreenSampler() = default;
+    // Returns 0x00RRGGBB or nullopt if the pixel cannot be read
+    [[nodiscard]] virtual std::optional<uint32_t> SampleRgb(const ColorSampleQuery& query) = 0;
+};
+
 [[nodiscard]] uint16_t MouseInputCode(MouseInput input) noexcept;
 
-// Key and mouse triggers start macros; color triggers (and none) do not yet
+// Key, mouse, and color triggers can start macros; NoTrigger is manual-only
 [[nodiscard]] bool HasUsableTrigger(const Macro& macro) noexcept;
+
+// Channel-wise RGB distance comparison within tolerancePct (0..100%)
+[[nodiscard]] bool ColorWithinTolerance(uint32_t actualRgb, uint32_t targetRgb, uint8_t tolerancePct) noexcept;
 
 class MacroEngine {
 public:
-    using SinkFactory  = std::function<std::unique_ptr<InputSink>()>;
-    using ClockFactory = std::function<std::unique_ptr<MacroClock>()>;
-    using Listener     = std::function<void()>;
+    using SinkFactory    = std::function<std::unique_ptr<InputSink>()>;
+    using ClockFactory   = std::function<std::unique_ptr<MacroClock>()>;
+    using Listener       = std::function<void()>;
+    using SamplerFactory = std::function<std::unique_ptr<ScreenSampler>()>;
 
-    MacroEngine(SinkFactory sinks, ClockFactory clocks, Listener onRunningChanged = nullptr);
+    MacroEngine(SinkFactory sinks, ClockFactory clocks, Listener onRunningChanged = nullptr,
+                SamplerFactory samplers = nullptr);
     ~MacroEngine();
     MacroEngine(const MacroEngine&)            = delete;
     MacroEngine& operator=(const MacroEngine&) = delete;
@@ -63,9 +84,8 @@ public:
     void SetEnabled(bool enabled);
     [[nodiscard]] bool Enabled() const noexcept { return m_enabled; }
 
-    // While suspended (e.g. a Cadence window has focus) presses start nothing; releases still end Hold macros
     // While Cadence has focus: triggers start nothing (a Toggle macro can still be stopped with its key)
-    void SetInputSuspended(bool suspended) noexcept { m_suspended = suspended; }
+    void SetInputSuspended(bool suspended) noexcept { m_suspended.store(suspended, std::memory_order_release); }
 
     // A physical key or mouse transition, auto-repeat already removed
     void OnInput(const InputEvent& event);
@@ -91,7 +111,8 @@ private:
         std::atomic<uint64_t>       failedInputs{0};
         std::unique_ptr<InputSink>  sink;   // created by the worker on its first run, reused afterwards
         std::unique_ptr<MacroClock> clock;
-        bool                        releaseArmed = false;
+        bool                        releaseArmed    = false;
+        bool                        colorWasMatched = false;
     };
 
     [[nodiscard]] Slot* Find(std::string_view id) const noexcept;
@@ -102,14 +123,21 @@ private:
     [[nodiscard]] uint8_t HeldModifiers() const noexcept;
     void Notify() const;
 
+    void RefreshColorWatcher();
+    void StopColorWatcher();
+    void ColorWatchLoop(std::stop_token stop);
+
     SinkFactory                        m_sinkFactory;
     ClockFactory                       m_clockFactory;
     Listener                           m_listener;
+    SamplerFactory                     m_samplerFactory;
     std::vector<std::unique_ptr<Slot>> m_slots;
     std::array<bool, 256>              m_keysDown{};
-    bool                               m_enabled   = false;
-    bool                               m_suspended = false;
-    uint64_t                           m_seed      = 0x5DEECE66Dull;
+    bool                               m_enabled = false;
+    std::atomic<bool>                  m_suspended{false};
+    std::mutex                         m_slotMtx;
+    std::jthread                       m_colorThread;
+    uint64_t                           m_seed = 0x5DEECE66Dull;
 };
 
 } // namespace cadence::macro

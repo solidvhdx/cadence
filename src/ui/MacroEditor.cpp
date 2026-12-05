@@ -1023,6 +1023,13 @@ void MacroEditor::SetTrigger(macro::Trigger trigger) {
                 const auto& mb = std::get<macro::MouseTrigger>(b);
                 return ma->input == mb.input && ma->modifiers == mb.modifiers && ma->mode == mb.mode && ma->suppress == mb.suppress;
             }
+            if (const auto* ca = std::get_if<macro::ColorTrigger>(&a)) {
+                const auto& cb = std::get<macro::ColorTrigger>(b);
+                return ca->x == cb.x && ca->y == cb.y && ca->useCursor == cb.useCursor &&
+                       ca->windowRelative == cb.windowRelative && ca->xPct == cb.xPct && ca->yPct == cb.yPct &&
+                       ca->rgb == cb.rgb && ca->tolerance == cb.tolerance && ca->whenMatches == cb.whenMatches &&
+                       ca->once == cb.once;
+            }
             return std::holds_alternative<macro::NoTrigger>(a);
         };
         if (sameTrigger(m.trigger, trigger)) return false;
@@ -1037,7 +1044,7 @@ void MacroEditor::SetTrigger(macro::Trigger trigger) {
 void MacroEditor::ShowTriggerMenu() {
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
-    enum : UINT { kPress = 1, kLeft, kRight, kMiddle, kX1, kX2, kWUp, kWDown, kWLeft, kWRight, kNone };
+    enum : UINT { kPress = 1, kLeft, kRight, kMiddle, kX1, kX2, kWUp, kWDown, kWLeft, kWRight, kColor, kNone };
     AppendMenuW(menu, MF_STRING, kPress, L"Press a key or mouse button...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kLeft, L"Left click");
@@ -1049,6 +1056,8 @@ void MacroEditor::ShowTriggerMenu() {
     AppendMenuW(menu, MF_STRING, kWDown, L"Wheel down");
     AppendMenuW(menu, MF_STRING, kWLeft, L"Wheel left");
     AppendMenuW(menu, MF_STRING, kWRight, L"Wheel right");
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, kColor, L"Color on screen (pick pixel)...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, kNone, L"No trigger (run from the list only)");
     POINT pt{};
@@ -1071,6 +1080,7 @@ void MacroEditor::ShowTriggerMenu() {
         case kWDown:  mouse(macro::MouseInput::WheelDown); break;
         case kWLeft:  mouse(macro::MouseInput::WheelLeft); break;
         case kWRight: mouse(macro::MouseInput::WheelRight); break;
+        case kColor:  PickColorTrigger(); break;
         case kNone:
             ModifyMacro([](macro::Macro& m) {
                 if (std::holds_alternative<macro::NoTrigger>(m.trigger)) return false;
@@ -1413,6 +1423,43 @@ void MacroEditor::CancelPick() {
     ++m_pickGen;
     if (m_host.cancelPick) m_host.cancelPick();
     RequestRender();
+}
+
+void MacroEditor::PickColorTrigger() {
+    if (Busy() || !m_host.pickColor) return;
+    CommitEdit();
+    CancelCapture();
+    const uint64_t            gen   = ++m_pickGen;
+    const std::weak_ptr<bool> alive = m_alive;
+    m_picking = true;
+    ShowToast(L"Click any pixel on screen to capture its color. Esc cancels");
+    m_host.pickColor(
+        [this, alive, gen](POINT pt, uint32_t rgb, double xPct, double yPct) {
+            if (alive.expired() || !m_picking || m_pickGen != gen) return;
+            m_picking = false;
+            macro::ColorTrigger ct{};
+            if (const auto* existing = std::get_if<macro::ColorTrigger>(&m_draft.trigger)) {
+                ct = *existing;
+            } else {
+                ct.tolerance      = 8;
+                ct.whenMatches    = true;
+                ct.once           = true;
+                ct.windowRelative = true;
+            }
+            ct.useCursor = false;
+            ct.x         = pt.x;
+            ct.y         = pt.y;
+            ct.xPct      = std::clamp(xPct, 0.0, 1.0);
+            ct.yPct      = std::clamp(yPct, 0.0, 1.0);
+            ct.rgb       = rgb & 0xFFFFFFu;
+            SetTrigger(ct);
+            ShowToast(std::format(L"Captured #{:06X} at {}, {}", ct.rgb, pt.x, pt.y));
+        },
+        [this, alive, gen]() {
+            if (alive.expired() || m_pickGen != gen) return;
+            m_picking = false;
+            RequestRender();
+        });
 }
 
 void MacroEditor::PickPosition() {

@@ -74,6 +74,15 @@ std::string TriggerJson(const Trigger& trigger) {
                            JsonQuote(EnumName(m->mode, kTriggerModeNames)), m->suppress);
     }
     if (const auto* c = std::get_if<ColorTrigger>(&trigger)) {
+        if (c->windowRelative) {
+            double xp = std::isfinite(c->xPct) ? std::clamp(c->xPct, 0.0, 1.0) : 0.5;
+            double yp = std::isfinite(c->yPct) ? std::clamp(c->yPct, 0.0, 1.0) : 0.5;
+            if (xp == 0.0) xp = 0.0; // normalize IEEE-754 -0.0
+            if (yp == 0.0) yp = 0.0;
+            return std::format(R"({{"type":"color","x":{},"y":{},"cursor":{},"windowRelative":true,"xPct":{:.4f},"yPct":{:.4f},"color":"#{:06X}","tolerance":{},"when":{},"once":{}}})",
+                               c->x, c->y, c->useCursor, xp, yp, c->rgb & 0xFFFFFFu, c->tolerance,
+                               JsonQuote(c->whenMatches ? "matches" : "differs"), c->once);
+        }
         return std::format(R"({{"type":"color","x":{},"y":{},"cursor":{},"color":"#{:06X}","tolerance":{},"when":{},"once":{}}})",
                            c->x, c->y, c->useCursor, c->rgb & 0xFFFFFFu, c->tolerance,
                            JsonQuote(c->whenMatches ? "matches" : "differs"), c->once);
@@ -242,9 +251,16 @@ std::optional<MacroFileError> ParseTrigger(const JsonValue* v, Trigger& out) {
     }
     if (type == "color") {
         ColorTrigger c;
-        c.x         = ClampTo<int32_t>(GetInt(o, "x", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
-        c.y         = ClampTo<int32_t>(GetInt(o, "y", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
-        c.useCursor = GetBool(o, "cursor", false);
+        c.x              = ClampTo<int32_t>(GetInt(o, "x", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
+        c.y              = ClampTo<int32_t>(GetInt(o, "y", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
+        c.useCursor      = GetBool(o, "cursor", false);
+        c.windowRelative = GetBool(o, "windowRelative", false);
+        if (const JsonValue* xp = Field(o, "xPct"); xp && xp->IsNumber() && std::isfinite(xp->AsDouble())) {
+            c.xPct = std::clamp(xp->AsDouble(), 0.0, 1.0);
+        }
+        if (const JsonValue* yp = Field(o, "yPct"); yp && yp->IsNumber() && std::isfinite(yp->AsDouble())) {
+            c.yPct = std::clamp(yp->AsDouble(), 0.0, 1.0);
+        }
         const auto rgb = ParseHexColor(GetString(o, "color"));
         if (!rgb) return MacroFileError::ParseFailed;
         c.rgb       = *rgb;
@@ -395,6 +411,10 @@ void NormalizeMacro(Macro& macro) {
     } else if (auto* c = std::get_if<ColorTrigger>(&macro.trigger)) {
         c->x         = std::clamp(c->x, -kMaxCoordinate, kMaxCoordinate);
         c->y         = std::clamp(c->y, -kMaxCoordinate, kMaxCoordinate);
+        c->xPct      = std::isfinite(c->xPct) ? std::clamp(c->xPct, 0.0, 1.0) : 0.5;
+        c->yPct      = std::isfinite(c->yPct) ? std::clamp(c->yPct, 0.0, 1.0) : 0.5;
+        if (c->xPct == 0.0) c->xPct = 0.0;
+        if (c->yPct == 0.0) c->yPct = 0.0;
         c->rgb      &= 0xFFFFFFu;
         c->tolerance = std::min(c->tolerance, kMaxTolerance);
     }

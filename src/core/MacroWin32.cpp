@@ -1,6 +1,9 @@
 #include "core/MacroWin32.hpp"
 #include "core/MouseInputEngine.hpp"
 
+#include <algorithm>
+#include <cmath>
+
 namespace cadence::macro {
 
 namespace {
@@ -160,6 +163,86 @@ bool Win32MacroClock::SleepUntil(int64_t deadlineMicros, std::stop_token stop) {
     });
     const int64_t target = MicrosToQpc(deadlineMicros, m_timing.QpcFrequency());
     return m_timing.WaitUntil(target, m_cancel, m_abort, true);
+}
+
+// ---------------------------------------------------------------------------
+// Win32ScreenSampler (1x1 DIB BitBlt — zero process touch, zero extra DLLs)
+// ---------------------------------------------------------------------------
+Win32ScreenSampler::~Win32ScreenSampler() {
+    if (m_memDc && m_oldBmp) SelectObject(m_memDc, m_oldBmp);
+    if (m_dib)   DeleteObject(m_dib);
+    if (m_memDc) DeleteDC(m_memDc);
+}
+
+bool Win32ScreenSampler::EnsureSurface() noexcept {
+    if (m_memDc && m_dib && m_bits) return true;
+    HDC screenDc = GetDC(nullptr);
+    if (!screenDc) return false;
+    m_memDc = CreateCompatibleDC(screenDc);
+    if (!m_memDc) {
+        ReleaseDC(nullptr, screenDc);
+        return false;
+    }
+    BITMAPINFO bi{};
+    bi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+    bi.bmiHeader.biWidth       = 1;
+    bi.bmiHeader.biHeight      = -1;
+    bi.bmiHeader.biPlanes      = 1;
+    bi.bmiHeader.biBitCount    = 32;
+    bi.bmiHeader.biCompression = BI_RGB;
+    void* rawBits = nullptr;
+    m_dib = CreateDIBSection(screenDc, &bi, DIB_RGB_COLORS, &rawBits, nullptr, 0);
+    ReleaseDC(nullptr, screenDc);
+    if (!m_dib || !rawBits) {
+        if (m_dib) { DeleteObject(m_dib); m_dib = nullptr; }
+        DeleteDC(m_memDc);
+        m_memDc = nullptr;
+        return false;
+    }
+    m_oldBmp = SelectObject(m_memDc, m_dib);
+    m_bits   = static_cast<uint32_t*>(rawBits);
+    return true;
+}
+
+std::optional<uint32_t> Win32ScreenSampler::SampleRgb(const ColorSampleQuery& query) {
+    int32_t sx = query.x;
+    int32_t sy = query.y;
+    if (query.useCursor) {
+        POINT pt{};
+        if (!GetCursorPos(&pt)) return std::nullopt;
+        sx = pt.x;
+        sy = pt.y;
+    } else if (query.windowRelative) {
+        HWND fg = GetForegroundWindow();
+        if (!fg) return std::nullopt;
+        RECT cr{};
+        POINT origin{0, 0};
+        if (!GetClientRect(fg, &cr) || !ClientToScreen(fg, &origin)) return std::nullopt;
+        const int32_t cw = cr.right - cr.left;
+        const int32_t ch = cr.bottom - cr.top;
+        if (cw <= 0 || ch <= 0) return std::nullopt;
+        const double xp = std::isfinite(query.xPct) ? std::clamp(query.xPct, 0.0, 1.0) : 0.5;
+        const double yp = std::isfinite(query.yPct) ? std::clamp(query.yPct, 0.0, 1.0) : 0.5;
+        sx = origin.x + static_cast<int32_t>(std::lround(xp * static_cast<double>(cw)));
+        sy = origin.y + static_cast<int32_t>(std::lround(yp * static_cast<double>(ch)));
+    }
+
+    if (!EnsureSurface()) return std::nullopt;
+    HDC screenDc = GetDC(nullptr);
+    if (!screenDc) return std::nullopt;
+    const BOOL ok = BitBlt(m_memDc, 0, 0, 1, 1, screenDc, sx, sy, SRCCOPY);
+    ReleaseDC(nullptr, screenDc);
+    if (!ok) return std::nullopt;
+    // 32-bit BI_RGB pixel layout in memory is 0x00RRGGBB on little-endian x64
+    return (*m_bits) & 0x00FFFFFFu;
+}
+
+std::optional<uint32_t> Win32ScreenSampler::SampleScreenPixel(int32_t screenX, int32_t screenY) noexcept {
+    Win32ScreenSampler sampler;
+    ColorSampleQuery q{};
+    q.x = screenX;
+    q.y = screenY;
+    return sampler.SampleRgb(q);
 }
 
 } // namespace cadence::macro

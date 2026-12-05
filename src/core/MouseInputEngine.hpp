@@ -18,6 +18,9 @@ public:
     MouseInputEngine(const MouseInputEngine&)            = delete;
     MouseInputEngine& operator=(const MouseInputEngine&) = delete;
 
+    // Move cursor to absolute screen pixel without clicking (used for UI hover settle before Down)
+    bool MoveTo(int32_t screenX, int32_t screenY, bool microWiggle = false) noexcept;
+
     // Emit mouse down / up events. Tracks held state for guaranteed safety release.
     bool SendDown(MouseButton button, CursorMode cursorMode, int32_t lockX, int32_t lockY, bool microWiggle = false) noexcept;
     bool SendUp(MouseButton button, CursorMode cursorMode, int32_t lockX, int32_t lockY) noexcept;

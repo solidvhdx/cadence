@@ -3,6 +3,7 @@
 // Windows implementations of the macro runner's input sink and clock
 
 #include "core/KeyboardInputEngine.hpp"
+#include "core/MacroEngine.hpp"
 #include "core/MacroRunner.hpp"
 #include "core/TimingEngine.hpp"
 
@@ -52,6 +53,28 @@ private:
     TimingEngine      m_timing;
     HANDLE            m_cancel = nullptr;
     std::atomic<bool> m_abort{false};
+};
+
+// Lightweight 1x1 GDI BitBlt pixel sampler (uses only standard gdi32/user32 calls already imported by Cadence)
+class Win32ScreenSampler final : public ScreenSampler {
+public:
+    Win32ScreenSampler() = default;
+    ~Win32ScreenSampler() override;
+    Win32ScreenSampler(const Win32ScreenSampler&)            = delete;
+    Win32ScreenSampler& operator=(const Win32ScreenSampler&) = delete;
+
+    [[nodiscard]] std::optional<uint32_t> SampleRgb(const ColorSampleQuery& query) override;
+
+    // One-shot pixel sampler for the Macro Editor color picker
+    [[nodiscard]] static std::optional<uint32_t> SampleScreenPixel(int32_t screenX, int32_t screenY) noexcept;
+
+private:
+    bool EnsureSurface() noexcept;
+
+    HDC       m_memDc  = nullptr;
+    HBITMAP   m_dib    = nullptr;
+    HGDIOBJ   m_oldBmp = nullptr;
+    uint32_t* m_bits   = nullptr;
 };
 
 } // namespace cadence::macro
