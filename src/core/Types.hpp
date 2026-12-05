@@ -126,6 +126,7 @@ struct CpsConfig {
     uint32_t                holdDurationMs    = 20;
     bool                    jitterEnabled     = true;
     double                  jitterMs          = 5.0;
+    bool                    naturalRhythm     = false; // Optional organic tempo drift + brief micro-pauses
     ActivationMode          activation        = ActivationMode::Toggle;
     HotkeyBinding           hotkey            = {HotkeySource::Keyboard, VK_F6};
     CursorMode              cursorMode        = CursorMode::FollowCursor;
@@ -158,6 +159,7 @@ struct KpsConfig {
     uint32_t              gapCycleMs      = 100;   // HoldCycle mode: release gap per cycle (10..60000 ms)
     bool                  jitterEnabled   = true;
     double                jitterMs        = 6.0;
+    bool                  naturalRhythm   = false; // Optional organic tempo drift + brief micro-pauses
     KeyDispatchMethod     dispatchMethod  = KeyDispatchMethod::ScanCode;
     ActivationMode        activation      = ActivationMode::Hold;
     HotkeyBinding         hotkey          = {HotkeySource::Keyboard, VK_F7};

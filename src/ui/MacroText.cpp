@@ -14,8 +14,11 @@ std::wstring KeyName(uint16_t vk, uint8_t mods) {
     return ModifierPrefix(mods) + FormatVkName(vk);
 }
 
-std::wstring Position(macro::MoveMode mode, int32_t x, int32_t y) {
-    if (mode == macro::MoveMode::Absolute) return std::format(L" at {}, {}", x, y);
+std::wstring Position(macro::MoveMode mode, int32_t x, int32_t y, bool windowRelative = false, double xPct = 0.5, double yPct = 0.5) {
+    if (mode == macro::MoveMode::Absolute) {
+        if (windowRelative) return std::format(L" at Win {:.0f}%, {:.0f}%", xPct * 100.0, yPct * 100.0);
+        return std::format(L" at {}, {}", x, y);
+    }
     if (mode == macro::MoveMode::Relative) return std::format(L" moved by {:+}, {:+}", x, y);
     return {};
 }
@@ -126,13 +129,15 @@ std::wstring DescribeAction(const macro::Action& action) {
         if (b->mode == PressMode::Down) s += L" down";
         else if (b->mode == PressMode::Up) s += L" up";
         else s += L" click";
-        s += Position(b->move, b->x, b->y);
+        s += Position(b->move, b->x, b->y, b->windowRelative, b->xPct, b->yPct);
         if (b->mode == PressMode::Press && b->holdMs > 0) s += std::format(L" (hold {})", DurationLabel(b->holdMs));
         return s;
     }
     if (const auto* m = std::get_if<MouseMoveAction>(&action.data)) {
-        std::wstring s = (m->mode == MoveMode::Relative) ? std::format(L"Move by {:+}, {:+}", m->x, m->y)
-                                                         : std::format(L"Move to {}, {}", m->x, m->y);
+        std::wstring s = (m->mode == MoveMode::Relative)
+            ? std::format(L"Move by {:+}, {:+}", m->x, m->y)
+            : (m->windowRelative ? std::format(L"Move to Win {:.0f}%, {:.0f}%", m->xPct * 100.0, m->yPct * 100.0)
+                                 : std::format(L"Move to {}, {}", m->x, m->y));
         if (m->durationMs > 0) s += std::format(L" in {}", DurationLabel(m->durationMs));
         return s;
     }

@@ -80,6 +80,14 @@ bool HasUsableTrigger(const Macro& macro) noexcept {
     return TriggerOf(macro).has_value() || std::holds_alternative<ColorTrigger>(macro.trigger);
 }
 
+uint8_t ColorDiffPercent(uint32_t actualRgb, uint32_t targetRgb) noexcept {
+    const int dr = std::abs(static_cast<int>((actualRgb >> 16) & 0xFFu) - static_cast<int>((targetRgb >> 16) & 0xFFu));
+    const int dg = std::abs(static_cast<int>((actualRgb >> 8)  & 0xFFu) - static_cast<int>((targetRgb >> 8)  & 0xFFu));
+    const int db = std::abs(static_cast<int>(actualRgb & 0xFFu)         - static_cast<int>(targetRgb & 0xFFu));
+    const int maxDiff = std::max({dr, dg, db});
+    return static_cast<uint8_t>((maxDiff * 100 + 127) / 255);
+}
+
 bool ColorWithinTolerance(uint32_t actualRgb, uint32_t targetRgb, uint8_t tolerancePct) noexcept {
     const int tol = (static_cast<int>(std::min<uint8_t>(tolerancePct, 100)) * 255 + 50) / 100;
     const int ar  = static_cast<int>((actualRgb >> 16) & 0xFFu);
@@ -143,16 +151,30 @@ void MacroEngine::ColorWatchLoop(std::stop_token stop) {
     auto sampler = m_samplerFactory ? m_samplerFactory() : nullptr;
     if (!sampler) return;
 
+    uint16_t maxHz = 30;
+    for (const auto& slot : m_slots) {
+        if (slot->macro.enabled) {
+            if (const auto* ct = std::get_if<ColorTrigger>(&slot->macro.trigger)) {
+                maxHz = std::max(maxHz, SanitizeColorPollHz(ct->pollHz));
+            }
+        }
+    }
+    const auto sleepStep = std::chrono::milliseconds(std::max<int>(4, 1000 / static_cast<int>(maxHz)));
+
     std::mutex waitMtx;
     std::condition_variable_any cv;
 
     while (!stop.stop_requested()) {
         if (!m_suspended.load(std::memory_order_acquire)) {
+            const auto now = std::chrono::steady_clock::now();
             for (auto& slot : m_slots) {
                 if (stop.stop_requested()) return;
                 if (!slot->macro.enabled) continue;
                 const auto* ct = std::get_if<ColorTrigger>(&slot->macro.trigger);
                 if (!ct) continue;
+                if (now < slot->nextColorSample) continue;
+                const uint16_t hz = SanitizeColorPollHz(ct->pollHz);
+                slot->nextColorSample = now + std::chrono::milliseconds(std::max<int>(4, 1000 / static_cast<int>(hz)));
 
                 const ColorSampleQuery q{ct->x, ct->y, ct->useCursor, ct->windowRelative, ct->xPct, ct->yPct};
                 const auto rgb = sampler->SampleRgb(q);
@@ -177,7 +199,7 @@ void MacroEngine::ColorWatchLoop(std::stop_token stop) {
         }
 
         std::unique_lock lock(waitMtx);
-        cv.wait_for(lock, stop, std::chrono::milliseconds(33), [] { return false; });
+        cv.wait_for(lock, stop, sleepStep, [] { return false; });
     }
 }
 
@@ -221,6 +243,7 @@ void MacroEngine::SetEnabled(bool enabled) {
         for (auto& slot : m_slots) {
             slot->releaseArmed    = false;
             slot->colorWasMatched = false;
+            slot->nextColorSample = {};
         }
     } else {
         RefreshColorWatcher();

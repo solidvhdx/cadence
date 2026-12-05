@@ -87,19 +87,20 @@ void MiniHudWindow::Update(HINSTANCE hInstance, const MiniHudState& state) {
         return;
     }
 
-    const bool changed = !m_shown ||
-                         m_state.corner != state.corner ||
+    const bool forceResize = !m_shown ||
+                             m_state.corner != state.corner ||
+                             m_state.badgeText != state.badgeText;
+    const bool changed = forceResize ||
                          m_state.active != state.active ||
                          m_state.armed != state.armed ||
                          m_state.robloxMode != state.robloxMode ||
-                         m_state.primaryText != state.primaryText ||
-                         m_state.badgeText != state.badgeText;
+                         m_state.primaryText != state.primaryText;
 
     m_state = state;
     if (!EnsureCreated(hInstance)) return;
 
     if (changed) {
-        RepositionAndResize();
+        RepositionAndResize(forceResize);
         if (!m_shown) {
             ShowWindow(m_hwnd, SW_SHOWNOACTIVATE);
             m_shown = true;
@@ -108,12 +109,16 @@ void MiniHudWindow::Update(HINSTANCE hInstance, const MiniHudState& state) {
     }
 }
 
-void MiniHudWindow::RepositionAndResize() {
+void MiniHudWindow::RepositionAndResize(bool forceResize) {
     if (!m_hwnd) return;
     const float textW  = m_renderer.MeasureTextWidth(m_state.primaryText, TextStyle::MonoSmall);
     const float badgeW = m_state.badgeText.empty() ? 0.0f
                        : (m_renderer.MeasureTextWidth(m_state.badgeText, TextStyle::MonoSmall) + 18.0f);
-    m_wDip = std::clamp(std::ceil(28.0f + textW + badgeW + 14.0f), 108.0f, 360.0f);
+    const float desiredW = std::clamp(std::ceil(28.0f + textW + badgeW + 14.0f), 112.0f, 360.0f);
+    if (!forceResize && desiredW <= m_wDip && (m_wDip - desiredW) <= 18.0f) {
+        return; // Keep pill width steady while live rate digits update
+    }
+    m_wDip = desiredW;
     m_hDip = 28.0f;
 
     RECT work{};
@@ -203,7 +208,7 @@ LRESULT MiniHudWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_DPICHANGED: {
             const float newDpi = static_cast<float>(HIWORD(wParam));
             if (newDpi > 0.0f) m_dpi = newDpi;
-            RepositionAndResize();
+            RepositionAndResize(true);
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         }

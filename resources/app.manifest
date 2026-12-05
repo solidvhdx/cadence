@@ -5,7 +5,7 @@
       processorArchitecture="amd64"
       name="Solid.Cadence.Windows11"
       type="win32"/>
-  <description>Cadence by Solid - High-Precision Windows 11 Autoclicker &amp; Auto-Key Presser</description>
+  <description>Cadence</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>

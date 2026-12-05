@@ -38,6 +38,23 @@ uint64_t SplitMix64(uint64_t& state) noexcept {
     return z ^ (z >> 31);
 }
 
+Millis ApplyNaturalRhythm(Millis baseInterval, double& phase, uint32_t& nextPauseIn, uint64_t& rng) noexcept {
+    constexpr double kTwoPi = 6.283185307179586;
+    const double stepRad    = (baseInterval.count() / 10000.0) * kTwoPi;
+    const double mod        = 0.85 + 0.30 * (static_cast<double>(SplitMix64(rng) & 0xFFFFu) / 65535.0);
+    phase += stepRad * mod;
+    if (phase >= kTwoPi) phase = std::fmod(phase, kTwoPi);
+
+    Millis out{baseInterval.count() * (1.0 + 0.11 * std::sin(phase))};
+    if (nextPauseIn == 0) {
+        out += Millis{70.0 + static_cast<double>(SplitMix64(rng) % 81u)};
+        nextPauseIn = 42u + static_cast<uint32_t>(SplitMix64(rng) % 47u);
+    } else {
+        --nextPauseIn;
+    }
+    return out;
+}
+
 void ResolveLockedScreenPoint(const CpsConfig& cfg, size_t pointIndex, uint64_t& rng, int32_t& outX, int32_t& outY) noexcept {
     ClickPoint pt{cfg.lockX, cfg.lockY, 0.5, 0.5};
     if (!cfg.lockPoints.empty()) {
@@ -470,6 +487,8 @@ void EngineController::WorkerLoop(OperatingMode mode, std::stop_token st) {
         session.startQpc      = ch.timing.NowQpc();
         session.nextTargetQpc = session.startQpc;
         session.rngState      = static_cast<uint64_t>(session.startQpc) ^ (mode == OperatingMode::CPS ? 0xA5A5A5A5ULL : 0x5A5A5A5AULL);
+        session.rhythmPhase   = static_cast<double>(SplitMix64(session.rngState) % 6283u) * 0.001;
+        session.nextPauseIn   = 42u + static_cast<uint32_t>(SplitMix64(session.rngState) % 47u);
         HWND cachedTargetHwnd  = nullptr;
         bool cachedTargetMatch = false;
         std::string cachedTargetProc;
@@ -599,8 +618,11 @@ void EngineController::RunCpsCycle(const CpsConfig& cfg,
     const bool dualInput = cfg.altKeyEnabled && cfg.altKeyVk >= 1 && cfg.altKeyVk <= 254;
     const double effRate = std::clamp(cfg.rateCps, 0.5, 500.0) * (dualInput ? 2.0 : 1.0);
     const Millis baseInterval{1000.0 / effRate};
+    const Millis shapedBase   = (cfg.jitterEnabled && cfg.naturalRhythm)
+                                    ? ApplyNaturalRhythm(baseInterval, s.rhythmPhase, s.nextPauseIn, s.rngState)
+                                    : baseInterval;
     const Millis jitter       = cfg.jitterEnabled ? ch.timing.SampleJitter(Millis{cfg.jitterMs}) : Millis{0.0};
-    Millis nextInterval       = std::max(Millis{0.5}, baseInterval + jitter);
+    Millis nextInterval       = std::max(Millis{0.5}, shapedBase + jitter);
 
     if (!ch.timing.WaitUntil(s.nextTargetQpc, ch.cancelEvent, ch.abortWait, hybridSpin)) {
         return;
@@ -818,8 +840,11 @@ void EngineController::RunKpsCycle(const KpsConfig& cfg,
     }
 
     const Millis baseInterval{1000.0 / std::clamp(cfg.rateKps, 0.5, 500.0)};
+    const Millis shapedBase   = (cfg.jitterEnabled && cfg.naturalRhythm)
+                                    ? ApplyNaturalRhythm(baseInterval, s.rhythmPhase, s.nextPauseIn, s.rngState)
+                                    : baseInterval;
     const Millis jitter       = cfg.jitterEnabled ? ch.timing.SampleJitter(Millis{cfg.jitterMs}) : Millis{0.0};
-    Millis nextInterval       = std::max(Millis{0.5}, baseInterval + jitter);
+    Millis nextInterval       = std::max(Millis{0.5}, shapedBase + jitter);
 
     if (!ch.timing.WaitUntil(s.nextTargetQpc, ch.cancelEvent, ch.abortWait, hybridSpin)) {
         return;

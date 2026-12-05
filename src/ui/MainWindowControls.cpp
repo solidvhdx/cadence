@@ -44,11 +44,11 @@ void MainWindow::RenderCpsControls(float w, float& y) {
             ApplyConfigChange();
         });
 
-        constexpr uint32_t kFpsChoices[4] = {0, 60, 120, 240};
-        constexpr const wchar_t* kFpsLabels[4] = {L"Off", L"60", L"120", L"240"};
-        float fx = w - pad - 134.0f;
-        for (int i = 0; i < 4; ++i) {
-            const float fw = (i >= 2) ? 34.0f : 30.0f;
+        constexpr uint32_t kFpsChoices[5] = {0, 60, 120, 144, 240};
+        constexpr const wchar_t* kFpsLabels[5] = {L"Off", L"60", L"120", L"144", L"240"};
+        float fx = w - pad - 150.0f;
+        for (int i = 0; i < 5; ++i) {
+            const float fw = (i >= 2) ? 30.0f : 26.0f;
             const D2D1_RECT_F fr{fx, y + 6.0f, fx + fw, y + 26.0f};
             const bool sel = (s.targetFps == kFpsChoices[i]);
             const std::string fid = std::format("fps_{}", i);
@@ -245,9 +245,25 @@ void MainWindow::RenderCpsControls(float w, float& y) {
 
     // Jitter (hidden when ContinuousHold)
     if (!isHoldPattern) {
-        m_renderer.DrawText(L"Timing jitter", {pad, y, pad + 110.0f, y + 38.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
+        m_renderer.DrawText(L"Timing jitter", {pad, y, pad + 96.0f, y + 38.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
+        if (c.jitterEnabled) {
+            const D2D1_RECT_F nrRc{pad + 102.0f, y + 9.0f, pad + 196.0f, y + 29.0f};
+            m_renderer.FillRoundedRect(nrRc, 5.0f,
+                                       c.naturalRhythm ? D2D1_COLOR_F{accent.r, accent.g, accent.b, 0.22f}
+                                                       : (IsHovered("nat_rhy") ? ThemeTokens::kBgElevated : ThemeTokens::kBgKeycap));
+            m_renderer.DrawRoundedRect(nrRc, 5.0f,
+                                       c.naturalRhythm ? D2D1_COLOR_F{accent.r, accent.g, accent.b, 0.70f}
+                                                       : ThemeTokens::kHairline);
+            m_renderer.DrawText(L"Natural drift", nrRc, TextStyle::Caption,
+                                c.naturalRhythm ? ThemeTokens::kTextPrimary : ThemeTokens::kTextMuted,
+                                DWRITE_TEXT_ALIGNMENT_CENTER);
+            RegisterHit(nrRc, "nat_rhy", [this]() {
+                m_config.cps.naturalRhythm = !m_config.cps.naturalRhythm;
+                ApplyConfigChange();
+            });
+        }
         const std::wstring jitStr = c.jitterEnabled ? std::format(L"±{:.1f} ms", c.jitterMs) : L"Off";
-        m_renderer.DrawText(jitStr, {w - pad - 120.0f, y, w - pad - 42.0f, y + 38.0f}, TextStyle::MonoSmall,
+        m_renderer.DrawText(jitStr, {w - pad - 106.0f, y, w - pad - 42.0f, y + 38.0f}, TextStyle::MonoSmall,
                             c.jitterEnabled ? ThemeTokens::kTextPrimary : ThemeTokens::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
         const D2D1_RECT_F swRc{w - pad - 32.0f, y + 10.0f, w - pad, y + 28.0f};
         m_renderer.DrawSwitch(swRc, m_jitterAnimT, accent, IsHovered("jit_sw"));
@@ -729,9 +745,25 @@ void MainWindow::RenderKpsControls(float w, float& y) {
     m_renderer.DrawLine(pad, y, w - pad, y, ThemeTokens::kHairlineSoft);
 
     if (!isContHold) {
-        m_renderer.DrawText(L"Jitter", {pad, y, pad + 110.0f, y + 38.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
+        m_renderer.DrawText(L"Jitter", {pad, y, pad + 56.0f, y + 38.0f}, TextStyle::Body, ThemeTokens::kTextSecondary);
+        if (k.jitterEnabled && !isHoldCycle) {
+            const D2D1_RECT_F nrRc{pad + 60.0f, y + 9.0f, pad + 154.0f, y + 29.0f};
+            m_renderer.FillRoundedRect(nrRc, 5.0f,
+                                       k.naturalRhythm ? D2D1_COLOR_F{accent.r, accent.g, accent.b, 0.22f}
+                                                       : (IsHovered("knat_rhy") ? ThemeTokens::kBgElevated : ThemeTokens::kBgKeycap));
+            m_renderer.DrawRoundedRect(nrRc, 5.0f,
+                                       k.naturalRhythm ? D2D1_COLOR_F{accent.r, accent.g, accent.b, 0.70f}
+                                                       : ThemeTokens::kHairline);
+            m_renderer.DrawText(L"Natural drift", nrRc, TextStyle::Caption,
+                                k.naturalRhythm ? ThemeTokens::kTextPrimary : ThemeTokens::kTextMuted,
+                                DWRITE_TEXT_ALIGNMENT_CENTER);
+            RegisterHit(nrRc, "knat_rhy", [this]() {
+                m_config.kps.naturalRhythm = !m_config.kps.naturalRhythm;
+                ApplyConfigChange();
+            });
+        }
         const std::wstring jitStr = k.jitterEnabled ? std::format(L"±{:.1f} ms", k.jitterMs) : L"Off";
-        m_renderer.DrawText(jitStr, {w - pad - 120.0f, y, w - pad - 42.0f, y + 38.0f}, TextStyle::MonoSmall,
+        m_renderer.DrawText(jitStr, {w - pad - 106.0f, y, w - pad - 42.0f, y + 38.0f}, TextStyle::MonoSmall,
                             k.jitterEnabled ? ThemeTokens::kTextPrimary : ThemeTokens::kTextMuted, DWRITE_TEXT_ALIGNMENT_TRAILING);
         const D2D1_RECT_F swRc{w - pad - 32.0f, y + 10.0f, w - pad, y + 28.0f};
         m_renderer.DrawSwitch(swRc, m_jitterAnimT, accent, IsHovered("jit_sw"));

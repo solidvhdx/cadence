@@ -30,6 +30,7 @@ public:
     bool Key(uint16_t vk, bool down, bool scanCode) override;
     bool Char(char32_t ch) override;
     [[nodiscard]] std::optional<ScreenPoint> CursorPos() override;
+    [[nodiscard]] std::optional<WindowRect>  ForegroundClientRect() override;
     void ReleaseAll() override;
 
 private:

@@ -598,10 +598,14 @@ void MainWindow::UpdateMiniHud() {
             const auto& c = m_config.cps;
             if (c.pattern == ClickPattern::ContinuousHold) {
                 append(L"LMB HOLD");
-            } else if (c.altKeyEnabled) {
-                append(std::format(L"{:.0f} LMB↔{}", c.rateCps, FormatVkName(c.altKeyVk)));
             } else {
-                append(std::format(L"{:.0f} CPS", c.rateCps));
+                const auto tel = m_engine.GetTelemetry(OperatingMode::CPS);
+                const double shownRate = (tel.actualRate > 0.5) ? tel.actualRate : (c.altKeyEnabled ? c.rateCps * 2.0 : c.rateCps);
+                if (c.altKeyEnabled) {
+                    append(std::format(L"{:.1f}/s LMB↔{}", shownRate, FormatVkName(c.altKeyVk)));
+                } else {
+                    append(std::format(L"{:.1f} CPS", shownRate));
+                }
             }
         }
         if (kpsSt == EngineState::Active) {
@@ -611,7 +615,9 @@ void MainWindow::UpdateMiniHud() {
             } else if (k.inputMode == KeyInputMode::HoldCycle) {
                 append(std::format(L"{} {}ms", FormatVkName(k.targetVk), k.holdCycleMs));
             } else {
-                append(std::format(L"{:.0f} {}", k.rateKps, FormatVkName(k.targetVk)));
+                const auto tel = m_engine.GetTelemetry(OperatingMode::KPS);
+                const double shownRate = (tel.actualRate > 0.5) ? tel.actualRate : k.rateKps;
+                append(std::format(L"{:.1f} {}", shownRate, FormatVkName(k.targetVk)));
             }
         }
         if (macroCnt > 0) {
@@ -1001,6 +1007,9 @@ LRESULT MainWindow::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                 const auto prev = m_telemetry;
                 m_telemetry = m_engine.GetTelemetry();
                 const bool running = m_engine.AnyActive();
+                if (running && m_config.settings.miniHudEnabled) {
+                    UpdateMiniHud();
+                }
                 const bool changed = std::abs(m_telemetry.cpuPercent - prev.cpuPercent) >= 0.05 ||
                                      std::abs(m_telemetry.memoryMb - prev.memoryMb) >= 0.1 ||
                                      m_telemetry.sessionCount != prev.sessionCount;

@@ -192,6 +192,9 @@ void MacroEditor::Load(const macro::Macro& macro, bool isNew) {
         SetWindowTextW(m_hwnd, title.c_str());
         if (isNew) m_pendingFocus = "f_name";
     }
+    m_colorPreviewHwnd = nullptr;
+    m_liveRgb.reset();
+    UpdateColorPreviewTimer();
     RequestRender();
 }
 
@@ -515,6 +518,8 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
                     KillTimer(m_hwnd, kTimerToast);
                     RequestRender();
                 }
+            } else if (wParam == kTimerColorPreview) {
+                SampleLiveColorPreview();
             }
             return 0;
 
@@ -544,6 +549,8 @@ LRESULT MacroEditor::WndProc(UINT msg, WPARAM wParam, LPARAM lParam) {
             KillTimer(m_hwnd, kTimerCountdown);
             KillTimer(m_hwnd, kTimerSample);
             KillTimer(m_hwnd, kTimerToast);
+            KillTimer(m_hwnd, kTimerColorPreview);
+            m_colorPreviewSampler.reset();
             m_renderer.Shutdown();
             return 0;
 
@@ -1028,7 +1035,7 @@ void MacroEditor::SetTrigger(macro::Trigger trigger) {
                 return ca->x == cb.x && ca->y == cb.y && ca->useCursor == cb.useCursor &&
                        ca->windowRelative == cb.windowRelative && ca->xPct == cb.xPct && ca->yPct == cb.yPct &&
                        ca->rgb == cb.rgb && ca->tolerance == cb.tolerance && ca->whenMatches == cb.whenMatches &&
-                       ca->once == cb.once;
+                       ca->once == cb.once && ca->pollHz == cb.pollHz;
             }
             return std::holds_alternative<macro::NoTrigger>(a);
         };
@@ -1237,6 +1244,7 @@ void MacroEditor::OnChanged() {
     m_dirty = true;
     m_redo.clear();
     RebuildRows();
+    UpdateColorPreviewTimer();
     RequestRender();
 }
 
@@ -1306,6 +1314,7 @@ void MacroEditor::Undo() {
     if (m_cursor) {
         if (const auto row = RowOf(*m_cursor)) EnsureRowVisible(*row);
     }
+    UpdateColorPreviewTimer();
     RequestRender();
 }
 
@@ -1325,6 +1334,7 @@ void MacroEditor::Redo() {
     if (m_cursor) {
         if (const auto row = RowOf(*m_cursor)) EnsureRowVisible(*row);
     }
+    UpdateColorPreviewTimer();
     RequestRender();
 }
 
@@ -1425,6 +1435,60 @@ void MacroEditor::CancelPick() {
     RequestRender();
 }
 
+void MacroEditor::UpdateColorPreviewTimer() {
+    if (!m_hwnd) return;
+    if (std::holds_alternative<macro::ColorTrigger>(m_draft.trigger) && !Busy()) {
+        SetTimer(m_hwnd, kTimerColorPreview, 200, nullptr);
+        SampleLiveColorPreview();
+    } else {
+        KillTimer(m_hwnd, kTimerColorPreview);
+        m_liveRgb.reset();
+    }
+}
+
+void MacroEditor::SampleLiveColorPreview() {
+    const auto* ct = std::get_if<macro::ColorTrigger>(&m_draft.trigger);
+    if (!ct || Busy()) return;
+    if (!m_colorPreviewSampler) {
+        m_colorPreviewSampler = std::make_unique<macro::Win32ScreenSampler>();
+    }
+    macro::ColorSampleQuery q{};
+    q.useCursor = ct->useCursor;
+    q.x         = ct->x;
+    q.y         = ct->y;
+    if (ct->windowRelative && !ct->useCursor) {
+        HWND target = m_colorPreviewHwnd;
+        if (!target || !IsWindow(target) || !IsWindowVisible(target) || WindowIsCadence(target)) {
+            HWND fg = GetForegroundWindow();
+            target  = (fg && !WindowIsCadence(fg)) ? fg : nullptr;
+        }
+        if (target) {
+            RECT cr{};
+            POINT origin{0, 0};
+            if (GetClientRect(target, &cr) && ClientToScreen(target, &origin)) {
+                const int32_t cw = cr.right - cr.left;
+                const int32_t ch = cr.bottom - cr.top;
+                if (cw > 0 && ch > 0) {
+                    const double xp = std::isfinite(ct->xPct) ? std::clamp(ct->xPct, 0.0, 1.0) : 0.5;
+                    const double yp = std::isfinite(ct->yPct) ? std::clamp(ct->yPct, 0.0, 1.0) : 0.5;
+                    q.x = origin.x + static_cast<int32_t>(std::lround(xp * static_cast<double>(cw)));
+                    q.y = origin.y + static_cast<int32_t>(std::lround(yp * static_cast<double>(ch)));
+                }
+            }
+        }
+    }
+    const auto rgb = m_colorPreviewSampler->SampleRgb(q);
+    if (!rgb) return;
+    const uint8_t diff    = macro::ColorDiffPercent(*rgb, ct->rgb);
+    const bool    matched = macro::ColorWithinTolerance(*rgb, ct->rgb, ct->tolerance);
+    if (!m_liveRgb || *m_liveRgb != *rgb || m_liveDiffPct != diff || m_liveMatched != matched) {
+        m_liveRgb     = *rgb;
+        m_liveDiffPct = diff;
+        m_liveMatched = matched;
+        RequestRender();
+    }
+}
+
 void MacroEditor::PickColorTrigger() {
     if (Busy() || !m_host.pickColor) return;
     CommitEdit();
@@ -1434,9 +1498,12 @@ void MacroEditor::PickColorTrigger() {
     m_picking = true;
     ShowToast(L"Click any pixel on screen to capture its color. Esc cancels");
     m_host.pickColor(
-        [this, alive, gen](POINT pt, uint32_t rgb, double xPct, double yPct) {
+        [this, alive, gen](POINT pt, HWND targetHwnd, uint32_t rgb, double xPct, double yPct) {
             if (alive.expired() || !m_picking || m_pickGen != gen) return;
             m_picking = false;
+            if (targetHwnd && !WindowIsCadence(targetHwnd)) {
+                m_colorPreviewHwnd = targetHwnd;
+            }
             macro::ColorTrigger ct{};
             if (const auto* existing = std::get_if<macro::ColorTrigger>(&m_draft.trigger)) {
                 ct = *existing;
@@ -1445,6 +1512,7 @@ void MacroEditor::PickColorTrigger() {
                 ct.whenMatches    = true;
                 ct.once           = true;
                 ct.windowRelative = true;
+                ct.pollHz         = 30;
             }
             ct.useCursor = false;
             ct.x         = pt.x;
@@ -1453,11 +1521,13 @@ void MacroEditor::PickColorTrigger() {
             ct.yPct      = std::clamp(yPct, 0.0, 1.0);
             ct.rgb       = rgb & 0xFFFFFFu;
             SetTrigger(ct);
+            UpdateColorPreviewTimer();
             ShowToast(std::format(L"Captured #{:06X} at {}, {}", ct.rgb, pt.x, pt.y));
         },
         [this, alive, gen]() {
             if (alive.expired() || m_pickGen != gen) return;
             m_picking = false;
+            UpdateColorPreviewTimer();
             RequestRender();
         });
 }
@@ -1470,29 +1540,41 @@ void MacroEditor::PickPosition() {
     m_picking = true;
     ShowToast(L"Click the spot on the screen. Esc cancels");
     m_host.pickPoint(
-        [this, alive, path, gen](POINT pt) {
+        [this, alive, path, gen](POINT pt, double xPct, double yPct) {
             if (alive.expired() || !m_picking || m_pickGen != gen) return;
             m_picking = false;
+            const double cx = std::clamp(xPct, 0.0, 1.0);
+            const double cy = std::clamp(yPct, 0.0, 1.0);
             (void)ModifyMacro([&](macro::Macro& m) {
                 macro::Action* a = macro::ActionAt(m.actions, path);
                 if (!a) return false;
                 if (auto* b = std::get_if<macro::MouseButtonAction>(&a->data)) {
-                    if (b->move == macro::MoveMode::Absolute && b->x == pt.x && b->y == pt.y) return false;
+                    if (b->move == macro::MoveMode::Absolute && b->x == pt.x && b->y == pt.y &&
+                        b->xPct == cx && b->yPct == cy) {
+                        return false;
+                    }
                     b->move = macro::MoveMode::Absolute;
                     b->x    = pt.x;
                     b->y    = pt.y;
+                    b->xPct = cx;
+                    b->yPct = cy;
                     return true;
                 }
                 if (auto* mv = std::get_if<macro::MouseMoveAction>(&a->data)) {
-                    if (mv->mode == macro::MoveMode::Absolute && mv->x == pt.x && mv->y == pt.y) return false;
+                    if (mv->mode == macro::MoveMode::Absolute && mv->x == pt.x && mv->y == pt.y &&
+                        mv->xPct == cx && mv->yPct == cy) {
+                        return false;
+                    }
                     mv->mode = macro::MoveMode::Absolute;
                     mv->x    = pt.x;
                     mv->y    = pt.y;
+                    mv->xPct = cx;
+                    mv->yPct = cy;
                     return true;
                 }
                 return false;
             });
-            ShowToast(std::format(L"Position {}, {}", pt.x, pt.y));
+            ShowToast(std::format(L"Position {}, {} ({:.0f}%, {:.0f}%)", pt.x, pt.y, cx * 100.0, cy * 100.0));
         },
         [this, alive, gen]() {
             if (alive.expired() || m_pickGen != gen) return;

@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -61,8 +62,9 @@ public:
 // Key, mouse, and color triggers can start macros; NoTrigger is manual-only
 [[nodiscard]] bool HasUsableTrigger(const Macro& macro) noexcept;
 
-// Channel-wise RGB distance comparison within tolerancePct (0..100%)
-[[nodiscard]] bool ColorWithinTolerance(uint32_t actualRgb, uint32_t targetRgb, uint8_t tolerancePct) noexcept;
+// Channel-wise RGB distance comparison within tolerancePct (0..100%) and max-channel difference in %
+[[nodiscard]] bool    ColorWithinTolerance(uint32_t actualRgb, uint32_t targetRgb, uint8_t tolerancePct) noexcept;
+[[nodiscard]] uint8_t ColorDiffPercent(uint32_t actualRgb, uint32_t targetRgb) noexcept;
 
 class MacroEngine {
 public:
@@ -111,8 +113,9 @@ private:
         std::atomic<uint64_t>       failedInputs{0};
         std::unique_ptr<InputSink>  sink;   // created by the worker on its first run, reused afterwards
         std::unique_ptr<MacroClock> clock;
-        bool                        releaseArmed    = false;
-        bool                        colorWasMatched = false;
+        bool                                  releaseArmed    = false;
+        bool                                  colorWasMatched = false;
+        std::chrono::steady_clock::time_point nextColorSample{};
     };
 
     [[nodiscard]] Slot* Find(std::string_view id) const noexcept;

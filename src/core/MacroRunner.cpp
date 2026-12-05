@@ -125,15 +125,28 @@ bool MacroRunner::RunGroup(const GroupAction& group, int depth) {
     return true;
 }
 
-bool MacroRunner::RunMove(const MouseMoveAction& a) {
-    if (a.durationMs == 0) {
-        return Send(a.mode == MoveMode::Relative ? m_sink.MoveRelative(a.x, a.y) : m_sink.MoveAbsolute(a.x, a.y));
+ScreenPoint MacroRunner::ResolveAbsolute(int32_t fallbackX, int32_t fallbackY, bool windowRelative, double xPct, double yPct) {
+    if (windowRelative) {
+        if (const auto rect = m_sink.ForegroundClientRect(); rect && rect->width > 0 && rect->height > 0) {
+            const double xp = std::isfinite(xPct) ? std::clamp(xPct, 0.0, 1.0) : 0.5;
+            const double yp = std::isfinite(yPct) ? std::clamp(yPct, 0.0, 1.0) : 0.5;
+            return ScreenPoint{
+                rect->left + static_cast<int32_t>(std::lround(xp * static_cast<double>(rect->width))),
+                rect->top  + static_cast<int32_t>(std::lround(yp * static_cast<double>(rect->height)))
+            };
+        }
     }
-    const double duration = static_cast<double>(a.durationMs);
-    const int    steps    = std::clamp(static_cast<int>(std::lround(duration / kGlideStepMs)), 1, 1000);
-    const double slice    = duration / steps;
+    return ScreenPoint{fallbackX, fallbackY};
+}
 
+bool MacroRunner::RunMove(const MouseMoveAction& a) {
     if (a.mode == MoveMode::Relative) {
+        if (a.durationMs == 0) {
+            return Send(m_sink.MoveRelative(a.x, a.y));
+        }
+        const double duration = static_cast<double>(a.durationMs);
+        const int    steps    = std::clamp(static_cast<int>(std::lround(duration / kGlideStepMs)), 1, 1000);
+        const double slice    = duration / steps;
         int32_t doneX = 0;
         int32_t doneY = 0;
         for (int i = 1; i <= steps; ++i) {
@@ -150,13 +163,21 @@ bool MacroRunner::RunMove(const MouseMoveAction& a) {
         return true;
     }
 
+    const ScreenPoint dst = ResolveAbsolute(a.x, a.y, a.windowRelative, a.xPct, a.yPct);
+    if (a.durationMs == 0) {
+        return Send(m_sink.MoveAbsolute(dst.x, dst.y));
+    }
+    const double duration = static_cast<double>(a.durationMs);
+    const int    steps    = std::clamp(static_cast<int>(std::lround(duration / kGlideStepMs)), 1, 1000);
+    const double slice    = duration / steps;
+
     const auto start = m_sink.CursorPos();
-    if (!start) return Send(m_sink.MoveAbsolute(a.x, a.y));
+    if (!start) return Send(m_sink.MoveAbsolute(dst.x, dst.y));
     for (int i = 1; i <= steps; ++i) {
         if (!WaitMs(slice)) return false;
         const double e = SmoothStep(static_cast<double>(i) / steps);
-        const auto x = static_cast<int32_t>(std::lround(start->x + (a.x - start->x) * e));
-        const auto y = static_cast<int32_t>(std::lround(start->y + (a.y - start->y) * e));
+        const auto x = static_cast<int32_t>(std::lround(start->x + (dst.x - start->x) * e));
+        const auto y = static_cast<int32_t>(std::lround(start->y + (dst.y - start->y) * e));
         if (!Send(m_sink.MoveAbsolute(x, y))) return false;
     }
     return true;
@@ -164,7 +185,8 @@ bool MacroRunner::RunMove(const MouseMoveAction& a) {
 
 bool MacroRunner::RunButton(const MouseButtonAction& a) {
     if (a.move == MoveMode::Absolute) {
-        if (!Send(m_sink.MoveAbsolute(a.x, a.y))) return false;
+        const ScreenPoint dst = ResolveAbsolute(a.x, a.y, a.windowRelative, a.xPct, a.yPct);
+        if (!Send(m_sink.MoveAbsolute(dst.x, dst.y))) return false;
     } else if (a.move == MoveMode::Relative) {
         if (!Send(m_sink.MoveRelative(a.x, a.y))) return false;
     }

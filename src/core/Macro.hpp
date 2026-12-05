@@ -50,19 +50,25 @@ enum class MoveMode : uint8_t { None, Absolute, Relative };
 // Actions
 // ---------------------------------------------------------------------------
 struct MouseMoveAction {
-    MoveMode mode       = MoveMode::Absolute; // None is not stored for moves
-    int32_t  x          = 0;
-    int32_t  y          = 0;
-    uint32_t durationMs = 0;                  // > 0: glide there in small steps
+    MoveMode mode           = MoveMode::Absolute; // None is not stored for moves
+    int32_t  x              = 0;
+    int32_t  y              = 0;
+    uint32_t durationMs     = 0;                  // > 0: glide there in small steps
+    bool     windowRelative = false;              // true: Absolute resolves (xPct, yPct) inside foreground client rect
+    double   xPct           = 0.5;
+    double   yPct           = 0.5;
 };
 
 struct MouseButtonAction {
-    MouseButtonId button = MouseButtonId::Left;
-    PressMode     mode   = PressMode::Press;
-    MoveMode      move   = MoveMode::None;    // where the click happens
-    int32_t       x      = 0;
-    int32_t       y      = 0;
-    uint32_t      holdMs = 0;                 // Press only
+    MouseButtonId button         = MouseButtonId::Left;
+    PressMode     mode           = PressMode::Press;
+    MoveMode      move           = MoveMode::None;    // where the click happens
+    int32_t       x              = 0;
+    int32_t       y              = 0;
+    uint32_t      holdMs         = 0;                 // Press only
+    bool          windowRelative = false;             // true: MoveMode::Absolute resolves (xPct, yPct) in foreground window
+    double        xPct           = 0.5;
+    double        yPct           = 0.5;
 };
 
 struct MouseWheelAction {
@@ -131,6 +137,11 @@ struct MouseTrigger {
     bool        suppress  = false;
 };
 
+[[nodiscard]] constexpr uint16_t SanitizeColorPollHz(uint16_t hz) noexcept {
+    if (hz == 30 || hz == 60 || hz == 120) return hz;
+    return 30;
+}
+
 struct ColorTrigger {
     int32_t  x              = 0;
     int32_t  y              = 0;
@@ -142,6 +153,7 @@ struct ColorTrigger {
     bool     windowRelative = false;             // true: sample at (xPct, yPct) of the foreground client area
     double   xPct           = 0.5;               // 0.0..1.0 relative X inside foreground window client rect
     double   yPct           = 0.5;               // 0.0..1.0 relative Y inside foreground window client rect
+    uint16_t pollHz         = 30;                // 30, 60, or 120 Hz sampling cadence
 };
 
 using Trigger = std::variant<NoTrigger, KeyTrigger, MouseTrigger, ColorTrigger>;

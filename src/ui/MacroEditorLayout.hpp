@@ -15,13 +15,14 @@ inline constexpr float kRowH       = 30.0f;
 inline constexpr float kPad        = 16.0f;
 inline constexpr float kIndent     = 18.0f;   // per group level
 inline constexpr float kMinW       = 800.0f;
-inline constexpr float kMinH       = 520.0f;
+inline constexpr float kMinH       = 560.0f;
 inline constexpr float kDefaultW   = 920.0f;
 inline constexpr float kDefaultH   = 620.0f;
 
-inline constexpr UINT_PTR kTimerCountdown = 1;
-inline constexpr UINT_PTR kTimerSample    = 2;  // cursor position while recording movement
-inline constexpr UINT_PTR kTimerToast     = 3;
+inline constexpr UINT_PTR kTimerCountdown    = 1;
+inline constexpr UINT_PTR kTimerSample       = 2;  // cursor position while recording movement
+inline constexpr UINT_PTR kTimerToast        = 3;
+inline constexpr UINT_PTR kTimerColorPreview = 4;  // live pixel scanner while editing a ColorTrigger
 
 inline constexpr UINT kMsgTestDone = WM_APP + 1;
 

@@ -63,6 +63,7 @@ CADENCE_TEST(ConfigRoundTrip) {
     orig.cps.stopOnMouseMove   = true;
     orig.cps.altKeyEnabled     = true;
     orig.cps.altKeyVk          = 'F';
+    orig.cps.naturalRhythm     = true;
     orig.cps.hotkey            = {HotkeySource::Mouse, VK_XBUTTON2};
     orig.cps.lockedMicroWiggle = false;
 
@@ -75,6 +76,7 @@ CADENCE_TEST(ConfigRoundTrip) {
     orig.kps.pressDurationMs = 45;
     orig.kps.holdCycleMs     = 1350;
     orig.kps.gapCycleMs      = 220;
+    orig.kps.naturalRhythm   = true;
     orig.kps.dispatchMethod  = KeyDispatchMethod::VirtualKey;
     orig.kps.hotkey          = {HotkeySource::Keyboard, VK_F8};
 
@@ -119,12 +121,13 @@ CADENCE_TEST(ConfigRoundTrip) {
                   std::abs(loaded.cps.lockPoints[1].yPct - 0.40) < 0.001, "CPS multi-point list preserved");
     CADENCE_CHECK(loaded.cps.clickRadiusPx == 7 && loaded.cps.hoverSettle && loaded.cps.stopOnMouseMove,
                   "CPS radius, hover settle and stop-on-move preserved");
-    CADENCE_CHECK(loaded.cps.altKeyEnabled && loaded.cps.altKeyVk == 'F', "CPS dual-input alt key preserved");
+    CADENCE_CHECK(loaded.cps.altKeyEnabled && loaded.cps.altKeyVk == 'F' && loaded.cps.naturalRhythm,
+                  "CPS dual-input alt key and natural rhythm preserved");
     CADENCE_CHECK(!loaded.cps.lockedMicroWiggle, "CPS micro-wiggle flag preserved");
     CADENCE_CHECK(loaded.cps.hotkey == orig.cps.hotkey, "CPS mouse X2 hotkey preserved");
     CADENCE_CHECK(std::abs(loaded.kps.rateKps - 22.0) < 0.01, "KPS rate preserved independently");
     CADENCE_CHECK(loaded.kps.inputMode == KeyInputMode::HoldCycle && loaded.kps.holdCycleMs == 1350 &&
-                  loaded.kps.gapCycleMs == 220, "KPS hold cycle preserved");
+                  loaded.kps.gapCycleMs == 220 && loaded.kps.naturalRhythm, "KPS hold cycle and natural rhythm preserved");
     CADENCE_CHECK(loaded.kps.targetVk == 'Q' && loaded.kps.modCtrl && loaded.kps.modShift, "KPS chord preserved");
     CADENCE_CHECK(loaded.kps.sequenceVks.size() == 5 && loaded.kps.sequenceVks[4] == 'E', "KPS sequence preserved");
     CADENCE_CHECK(loaded.settings.stopOnSelfFocus, "Self-focus safety setting preserved");

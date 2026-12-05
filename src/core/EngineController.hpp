@@ -83,6 +83,8 @@ private:
         bool     hasPlacedPos     = false;
         POINT    lastPlacedPos{};
         uint64_t rngState         = 0x9E3779B97F4A7C15ULL;
+        double   rhythmPhase      = 0.0;
+        uint32_t nextPauseIn      = 60;
     };
 
     struct Channel {

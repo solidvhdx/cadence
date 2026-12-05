@@ -20,6 +20,10 @@
 #include <thread>
 #include <vector>
 
+namespace cadence::macro {
+class Win32ScreenSampler;
+}
+
 namespace cadence::ui {
 
 struct MacroEditorHost {
@@ -29,11 +33,11 @@ struct MacroEditorHost {
     std::function<void()> onClosed;
     // Name of what already uses this key in Cadence (the macro would never see it), nullptr when free
     std::function<const wchar_t*(const HotkeyBinding&)> reservedBy;
-    // The next left click anywhere on screen, for picking a position; the second function is told about Esc
-    std::function<void(std::function<void(POINT)>, std::function<void()>)> pickPoint;
-    // The next left click anywhere on screen, capturing position, RGB color (0xRRGGBB) and window-relative percentages
-    std::function<void(std::function<void(POINT, uint32_t, double, double)>, std::function<void()>)> pickColor;
-    std::function<void()>                                                                            cancelPick;
+    // The next left click anywhere on screen, for picking a position (screen px + window-relative %); 2nd fn is Esc
+    std::function<void(std::function<void(POINT, double, double)>, std::function<void()>)> pickPoint;
+    // The next left click anywhere on screen, capturing position, target HWND, RGB color (0xRRGGBB) and window-relative %
+    std::function<void(std::function<void(POINT, HWND, uint32_t, double, double)>, std::function<void()>)> pickColor;
+    std::function<void()>                                                                                  cancelPick;
 };
 
 class MacroEditor {
@@ -174,6 +178,8 @@ private:
     void PickPosition();
     void PickColorTrigger();
     void CancelPick();
+    void UpdateColorPreviewTimer();
+    void SampleLiveColorPreview();
 
     // --- recorder and test run
     void StartRecording();
@@ -244,6 +250,11 @@ private:
     bool         m_dialogOpen   = false;
     bool         m_picking      = false;
     uint64_t     m_pickGen      = 0;
+    std::unique_ptr<macro::Win32ScreenSampler> m_colorPreviewSampler;
+    HWND                    m_colorPreviewHwnd = nullptr;
+    std::optional<uint32_t> m_liveRgb;
+    uint8_t                 m_liveDiffPct      = 0;
+    bool                    m_liveMatched      = false;
     std::wstring m_tip;       // tooltip of the hovered toolbar button, drawn last
     D2D1_RECT_F  m_tipAnchor{};
     std::shared_ptr<bool> m_alive = std::make_shared<bool>(true); // callbacks from Cadence check it still exists

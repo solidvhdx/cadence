@@ -660,27 +660,34 @@ void MainWindow::OpenMacroEditor(std::optional<size_t> index) {
     host.onSave     = [this](const macro::Macro& edited) { return StoreEditedMacro(edited); };
     host.onClosed   = [hwnd = m_hwnd, gen = ++m_editorGeneration]() { PostMessageW(hwnd, WM_APP_EDITOR_CLOSED, gen, 0); };
     host.reservedBy = [this](const HotkeyBinding& b) { return ReservedBy(b); };
-    host.pickPoint  = [this](std::function<void(POINT)> picked, std::function<void()> cancelled) {
-        m_hotkeys.BeginGlobalLeftClickCapture([picked](POINT pt, HWND) { picked(pt); }, std::move(cancelled));
-    };
-    host.pickColor  = [this](std::function<void(POINT, uint32_t, double, double)> picked, std::function<void()> cancelled) {
-        m_hotkeys.BeginGlobalLeftClickCapture([picked](POINT pt, HWND targetHwnd) {
-            const uint32_t rgb = macro::Win32ScreenSampler::SampleScreenPixel(pt.x, pt.y).value_or(0);
-            double xPct = 0.5;
-            double yPct = 0.5;
-            if (targetHwnd) {
-                RECT cr{};
-                POINT origin{0, 0};
-                if (GetClientRect(targetHwnd, &cr) && ClientToScreen(targetHwnd, &origin)) {
-                    const int cw = cr.right - cr.left;
-                    const int ch = cr.bottom - cr.top;
-                    if (cw > 0 && ch > 0) {
-                        xPct = std::clamp(static_cast<double>(pt.x - origin.x) / static_cast<double>(cw), 0.0, 1.0);
-                        yPct = std::clamp(static_cast<double>(pt.y - origin.y) / static_cast<double>(ch), 0.0, 1.0);
-                    }
+    auto computeWinPct = [](POINT pt, HWND targetHwnd) {
+        double xPct = 0.5;
+        double yPct = 0.5;
+        if (targetHwnd) {
+            RECT cr{};
+            POINT origin{0, 0};
+            if (GetClientRect(targetHwnd, &cr) && ClientToScreen(targetHwnd, &origin)) {
+                const int cw = cr.right - cr.left;
+                const int ch = cr.bottom - cr.top;
+                if (cw > 0 && ch > 0) {
+                    xPct = std::clamp(static_cast<double>(pt.x - origin.x) / static_cast<double>(cw), 0.0, 1.0);
+                    yPct = std::clamp(static_cast<double>(pt.y - origin.y) / static_cast<double>(ch), 0.0, 1.0);
                 }
             }
-            picked(pt, rgb, xPct, yPct);
+        }
+        return std::pair{xPct, yPct};
+    };
+    host.pickPoint  = [this, computeWinPct](std::function<void(POINT, double, double)> picked, std::function<void()> cancelled) {
+        m_hotkeys.BeginGlobalLeftClickCapture([picked, computeWinPct](POINT pt, HWND targetHwnd) {
+            const auto [xPct, yPct] = computeWinPct(pt, targetHwnd);
+            picked(pt, xPct, yPct);
+        }, std::move(cancelled));
+    };
+    host.pickColor  = [this, computeWinPct](std::function<void(POINT, HWND, uint32_t, double, double)> picked, std::function<void()> cancelled) {
+        m_hotkeys.BeginGlobalLeftClickCapture([picked, computeWinPct](POINT pt, HWND targetHwnd) {
+            const uint32_t rgb = macro::Win32ScreenSampler::SampleScreenPixel(pt.x, pt.y).value_or(0);
+            const auto [xPct, yPct] = computeWinPct(pt, targetHwnd);
+            picked(pt, targetHwnd, rgb, xPct, yPct);
         }, std::move(cancelled));
     };
     host.cancelPick = [this]() { m_hotkeys.CancelLeftClickCapture(); };

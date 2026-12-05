@@ -74,18 +74,22 @@ std::string TriggerJson(const Trigger& trigger) {
                            JsonQuote(EnumName(m->mode, kTriggerModeNames)), m->suppress);
     }
     if (const auto* c = std::get_if<ColorTrigger>(&trigger)) {
+        const uint16_t hz = SanitizeColorPollHz(c->pollHz);
+        std::string out = std::format(R"({{"type":"color","x":{},"y":{},"cursor":{})", c->x, c->y, c->useCursor);
         if (c->windowRelative) {
             double xp = std::isfinite(c->xPct) ? std::clamp(c->xPct, 0.0, 1.0) : 0.5;
             double yp = std::isfinite(c->yPct) ? std::clamp(c->yPct, 0.0, 1.0) : 0.5;
             if (xp == 0.0) xp = 0.0; // normalize IEEE-754 -0.0
             if (yp == 0.0) yp = 0.0;
-            return std::format(R"({{"type":"color","x":{},"y":{},"cursor":{},"windowRelative":true,"xPct":{:.4f},"yPct":{:.4f},"color":"#{:06X}","tolerance":{},"when":{},"once":{}}})",
-                               c->x, c->y, c->useCursor, xp, yp, c->rgb & 0xFFFFFFu, c->tolerance,
-                               JsonQuote(c->whenMatches ? "matches" : "differs"), c->once);
+            out += std::format(R"(,"windowRelative":true,"xPct":{:.4f},"yPct":{:.4f})", xp, yp);
         }
-        return std::format(R"({{"type":"color","x":{},"y":{},"cursor":{},"color":"#{:06X}","tolerance":{},"when":{},"once":{}}})",
-                           c->x, c->y, c->useCursor, c->rgb & 0xFFFFFFu, c->tolerance,
-                           JsonQuote(c->whenMatches ? "matches" : "differs"), c->once);
+        out += std::format(R"(,"color":"#{:06X}","tolerance":{},"when":{},"once":{})",
+                           c->rgb & 0xFFFFFFu, c->tolerance, JsonQuote(c->whenMatches ? "matches" : "differs"), c->once);
+        if (hz != 30) {
+            out += std::format(R"(,"pollHz":{})", hz);
+        }
+        out += "}";
+        return out;
     }
     return R"({"type":"none"})";
 }
@@ -96,10 +100,27 @@ std::string ActionJson(const Action& action, int indent) {
     struct Visitor {
         int level;
         std::string operator()(const MouseMoveAction& a) const {
+            if (a.mode == MoveMode::Absolute && a.windowRelative) {
+                double xp = std::isfinite(a.xPct) ? std::clamp(a.xPct, 0.0, 1.0) : 0.5;
+                double yp = std::isfinite(a.yPct) ? std::clamp(a.yPct, 0.0, 1.0) : 0.5;
+                if (xp == 0.0) xp = 0.0;
+                if (yp == 0.0) yp = 0.0;
+                return std::format(R"({{"type":"move","mode":{},"x":{},"y":{},"duration":{},"windowRelative":true,"xPct":{:.4f},"yPct":{:.4f}}})",
+                                   JsonQuote(EnumName(a.mode, kMoveNames)), a.x, a.y, a.durationMs, xp, yp);
+            }
             return std::format(R"({{"type":"move","mode":{},"x":{},"y":{},"duration":{}}})",
                                JsonQuote(EnumName(a.mode, kMoveNames)), a.x, a.y, a.durationMs);
         }
         std::string operator()(const MouseButtonAction& a) const {
+            if (a.move == MoveMode::Absolute && a.windowRelative) {
+                double xp = std::isfinite(a.xPct) ? std::clamp(a.xPct, 0.0, 1.0) : 0.5;
+                double yp = std::isfinite(a.yPct) ? std::clamp(a.yPct, 0.0, 1.0) : 0.5;
+                if (xp == 0.0) xp = 0.0;
+                if (yp == 0.0) yp = 0.0;
+                return std::format(R"({{"type":"mouse","button":{},"mode":{},"move":{},"x":{},"y":{},"hold":{},"windowRelative":true,"xPct":{:.4f},"yPct":{:.4f}}})",
+                                   JsonQuote(EnumName(a.button, kButtonNames)), JsonQuote(EnumName(a.mode, kPressNames)),
+                                   JsonQuote(EnumName(a.move, kMoveNames)), a.x, a.y, a.holdMs, xp, yp);
+            }
             return std::format(R"({{"type":"mouse","button":{},"mode":{},"move":{},"x":{},"y":{},"hold":{}}})",
                                JsonQuote(EnumName(a.button, kButtonNames)), JsonQuote(EnumName(a.mode, kPressNames)),
                                JsonQuote(EnumName(a.move, kMoveNames)), a.x, a.y, a.holdMs);
@@ -269,6 +290,7 @@ std::optional<MacroFileError> ParseTrigger(const JsonValue* v, Trigger& out) {
         if (!when.empty() && when != "matches" && when != "differs") return MacroFileError::ParseFailed;
         c.whenMatches = (when != "differs");
         c.once        = GetBool(o, "once", false);
+        c.pollHz      = SanitizeColorPollHz(ClampTo<uint16_t>(GetInt(o, "pollHz", 30, 1, 1000), 1, 1000));
         out = c;
         return std::nullopt;
     }
@@ -282,9 +304,16 @@ std::optional<MacroFileError> ParseAction(const JsonObject& o, int depth, size_t
     if (type == "move") {
         MouseMoveAction a;
         if (!GetEnum(o, "mode", kMoveNames, a.mode) || a.mode == MoveMode::None) return MacroFileError::ParseFailed;
-        a.x          = ClampTo<int32_t>(GetInt(o, "x", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
-        a.y          = ClampTo<int32_t>(GetInt(o, "y", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
-        a.durationMs = ClampTo<uint32_t>(GetInt(o, "duration", 0, 0, kMaxMoveDurationMs), 0, kMaxMoveDurationMs);
+        a.x              = ClampTo<int32_t>(GetInt(o, "x", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
+        a.y              = ClampTo<int32_t>(GetInt(o, "y", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
+        a.durationMs     = ClampTo<uint32_t>(GetInt(o, "duration", 0, 0, kMaxMoveDurationMs), 0, kMaxMoveDurationMs);
+        a.windowRelative = (a.mode == MoveMode::Absolute) && GetBool(o, "windowRelative", false);
+        if (const JsonValue* xp = Field(o, "xPct"); xp && xp->IsNumber() && std::isfinite(xp->AsDouble())) {
+            a.xPct = std::clamp(xp->AsDouble(), 0.0, 1.0);
+        }
+        if (const JsonValue* yp = Field(o, "yPct"); yp && yp->IsNumber() && std::isfinite(yp->AsDouble())) {
+            a.yPct = std::clamp(yp->AsDouble(), 0.0, 1.0);
+        }
         out.data = a;
     } else if (type == "mouse") {
         MouseButtonAction a;
@@ -292,9 +321,16 @@ std::optional<MacroFileError> ParseAction(const JsonObject& o, int depth, size_t
             !GetEnum(o, "move", kMoveNames, a.move)) {
             return MacroFileError::ParseFailed;
         }
-        a.x      = ClampTo<int32_t>(GetInt(o, "x", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
-        a.y      = ClampTo<int32_t>(GetInt(o, "y", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
-        a.holdMs = ClampTo<uint32_t>(GetInt(o, "hold", 0, 0, kMaxHoldMs), 0, kMaxHoldMs);
+        a.x              = ClampTo<int32_t>(GetInt(o, "x", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
+        a.y              = ClampTo<int32_t>(GetInt(o, "y", 0, -kMaxCoordinate, kMaxCoordinate), -kMaxCoordinate, kMaxCoordinate);
+        a.holdMs         = ClampTo<uint32_t>(GetInt(o, "hold", 0, 0, kMaxHoldMs), 0, kMaxHoldMs);
+        a.windowRelative = (a.move == MoveMode::Absolute) && GetBool(o, "windowRelative", false);
+        if (const JsonValue* xp = Field(o, "xPct"); xp && xp->IsNumber() && std::isfinite(xp->AsDouble())) {
+            a.xPct = std::clamp(xp->AsDouble(), 0.0, 1.0);
+        }
+        if (const JsonValue* yp = Field(o, "yPct"); yp && yp->IsNumber() && std::isfinite(yp->AsDouble())) {
+            a.yPct = std::clamp(yp->AsDouble(), 0.0, 1.0);
+        }
         out.data = a;
     } else if (type == "wheel") {
         MouseWheelAction a;
@@ -351,13 +387,23 @@ void NormalizeActions(std::vector<Action>& actions, int depth) {
     for (auto& action : actions) {
         if (auto* m = std::get_if<MouseMoveAction>(&action.data)) {
             if (m->mode == MoveMode::None) m->mode = MoveMode::Relative;
-            m->x          = std::clamp(m->x, -kMaxCoordinate, kMaxCoordinate);
-            m->y          = std::clamp(m->y, -kMaxCoordinate, kMaxCoordinate);
-            m->durationMs = std::min(m->durationMs, kMaxMoveDurationMs);
+            m->x              = std::clamp(m->x, -kMaxCoordinate, kMaxCoordinate);
+            m->y              = std::clamp(m->y, -kMaxCoordinate, kMaxCoordinate);
+            m->durationMs     = std::min(m->durationMs, kMaxMoveDurationMs);
+            m->windowRelative = m->windowRelative && (m->mode == MoveMode::Absolute);
+            m->xPct           = std::isfinite(m->xPct) ? std::clamp(m->xPct, 0.0, 1.0) : 0.5;
+            m->yPct           = std::isfinite(m->yPct) ? std::clamp(m->yPct, 0.0, 1.0) : 0.5;
+            if (m->xPct == 0.0) m->xPct = 0.0;
+            if (m->yPct == 0.0) m->yPct = 0.0;
         } else if (auto* b = std::get_if<MouseButtonAction>(&action.data)) {
-            b->x      = std::clamp(b->x, -kMaxCoordinate, kMaxCoordinate);
-            b->y      = std::clamp(b->y, -kMaxCoordinate, kMaxCoordinate);
-            b->holdMs = std::min(b->holdMs, kMaxHoldMs);
+            b->x              = std::clamp(b->x, -kMaxCoordinate, kMaxCoordinate);
+            b->y              = std::clamp(b->y, -kMaxCoordinate, kMaxCoordinate);
+            b->holdMs         = std::min(b->holdMs, kMaxHoldMs);
+            b->windowRelative = b->windowRelative && (b->move == MoveMode::Absolute);
+            b->xPct           = std::isfinite(b->xPct) ? std::clamp(b->xPct, 0.0, 1.0) : 0.5;
+            b->yPct           = std::isfinite(b->yPct) ? std::clamp(b->yPct, 0.0, 1.0) : 0.5;
+            if (b->xPct == 0.0) b->xPct = 0.0;
+            if (b->yPct == 0.0) b->yPct = 0.0;
         } else if (auto* w = std::get_if<MouseWheelAction>(&action.data)) {
             w->delta = std::clamp(w->delta, -kMaxWheelDelta, kMaxWheelDelta);
         } else if (auto* k = std::get_if<KeyAction>(&action.data)) {
@@ -417,6 +463,7 @@ void NormalizeMacro(Macro& macro) {
         if (c->yPct == 0.0) c->yPct = 0.0;
         c->rgb      &= 0xFFFFFFu;
         c->tolerance = std::min(c->tolerance, kMaxTolerance);
+        c->pollHz    = SanitizeColorPollHz(c->pollHz);
     }
     NormalizeActions(macro.actions, 0);
 }

@@ -31,7 +31,7 @@ BEGIN
         BLOCK "040904b0"
         BEGIN
             VALUE "CompanyName",      "Solid"
-            VALUE "FileDescription",  "Cadence - High-Precision Mouse CPS & Keyboard KPS Engine"
+            VALUE "FileDescription",  "Cadence"
             VALUE "FileVersion",      CADENCE_RC_VER4(CADENCE_VERSION_MAJOR, CADENCE_VERSION_MINOR, CADENCE_VERSION_PATCH, 0)
             VALUE "InternalName",     "Cadence"
             VALUE "LegalCopyright",   "Copyright (c) 2026 Solid"

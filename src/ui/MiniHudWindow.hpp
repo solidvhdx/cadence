@@ -37,7 +37,7 @@ private:
     LRESULT WndProc(UINT msg, WPARAM wParam, LPARAM lParam);
 
     bool EnsureCreated(HINSTANCE hInstance);
-    void RepositionAndResize();
+    void RepositionAndResize(bool forceResize);
     void Render(HDC paintDc = nullptr);
 
     [[nodiscard]] int DipToPx(float dip) const noexcept { return static_cast<int>(dip * m_dpi / 96.0f + 0.5f); }

@@ -78,7 +78,7 @@ std::string WriteCps(const CpsConfig& c) {
     pts += "]";
 
     return std::format(
-        R"({{"rateCps":{:.2f},"displayAsMs":{},"button":{},"altKeyEnabled":{},"altKeyVk":{},"pattern":{},"burstCount":{},"burstCooldownMs":{},"holdDurationMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"activation":{},"hotkey":{},"cursorMode":{},"coordSpace":{},"lockX":{},"lockY":{},"lockPoints":{},"clickRadiusPx":{},"lockedMicroWiggle":{},"hoverSettle":{},"stopOnMouseMove":{},"limitMode":{},"limitValue":{}}})",
+        R"({{"rateCps":{:.2f},"displayAsMs":{},"button":{},"altKeyEnabled":{},"altKeyVk":{},"pattern":{},"burstCount":{},"burstCooldownMs":{},"holdDurationMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"naturalRhythm":{},"activation":{},"hotkey":{},"cursorMode":{},"coordSpace":{},"lockX":{},"lockY":{},"lockPoints":{},"clickRadiusPx":{},"lockedMicroWiggle":{},"hoverSettle":{},"stopOnMouseMove":{},"limitMode":{},"limitValue":{}}})",
         c.rateCps,
         c.displayAsMs ? "true" : "false",
         static_cast<int>(c.button),
@@ -90,6 +90,7 @@ std::string WriteCps(const CpsConfig& c) {
         c.holdDurationMs,
         c.jitterEnabled ? "true" : "false",
         c.jitterMs,
+        c.naturalRhythm ? "true" : "false",
         static_cast<int>(c.activation),
         WriteHotkey(c.hotkey),
         static_cast<int>(c.cursorMode),
@@ -120,6 +121,7 @@ void ReadCps(const JsonObject& o, CpsConfig& c) {
     c.holdDurationMs    = std::clamp(GetNum<uint32_t>(o, "holdDurationMs", c.holdDurationMs), 1u, 250u);
     c.jitterEnabled     = GetBool(o, "jitterEnabled", c.jitterEnabled);
     c.jitterMs          = std::clamp(GetNum<double>(o, "jitterMs", c.jitterMs), 0.5, 50.0);
+    c.naturalRhythm     = GetBool(o, "naturalRhythm", c.naturalRhythm);
     c.activation        = static_cast<ActivationMode>(std::clamp(GetNum<int>(o, "activation", 0), 0, 1));
     c.hotkey            = ReadHotkey(o, "hotkey", c.hotkey);
     c.cursorMode        = static_cast<CursorMode>(std::clamp(GetNum<int>(o, "cursorMode", 0), 0, 1));
@@ -162,7 +164,7 @@ std::string WriteKps(const KpsConfig& k) {
     seq += "]";
 
     return std::format(
-        R"({{"rateKps":{:.2f},"displayAsMs":{},"inputMode":{},"targetVk":{},"modCtrl":{},"modShift":{},"modAlt":{},"sequenceVks":{},"pressDurationMs":{},"holdCycleMs":{},"gapCycleMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"dispatchMethod":{},"activation":{},"hotkey":{},"releaseOnStop":{},"limitMode":{},"limitValue":{}}})",
+        R"({{"rateKps":{:.2f},"displayAsMs":{},"inputMode":{},"targetVk":{},"modCtrl":{},"modShift":{},"modAlt":{},"sequenceVks":{},"pressDurationMs":{},"holdCycleMs":{},"gapCycleMs":{},"jitterEnabled":{},"jitterMs":{:.2f},"naturalRhythm":{},"dispatchMethod":{},"activation":{},"hotkey":{},"releaseOnStop":{},"limitMode":{},"limitValue":{}}})",
         k.rateKps,
         k.displayAsMs ? "true" : "false",
         static_cast<int>(k.inputMode),
@@ -176,6 +178,7 @@ std::string WriteKps(const KpsConfig& k) {
         k.gapCycleMs,
         k.jitterEnabled ? "true" : "false",
         k.jitterMs,
+        k.naturalRhythm ? "true" : "false",
         static_cast<int>(k.dispatchMethod),
         static_cast<int>(k.activation),
         WriteHotkey(k.hotkey),
@@ -210,6 +213,7 @@ void ReadKps(const JsonObject& o, KpsConfig& k) {
     k.gapCycleMs      = std::clamp(GetNum<uint32_t>(o, "gapCycleMs", k.gapCycleMs), 10u, 60000u);
     k.jitterEnabled   = GetBool(o, "jitterEnabled", k.jitterEnabled);
     k.jitterMs        = std::clamp(GetNum<double>(o, "jitterMs", k.jitterMs), 0.5, 50.0);
+    k.naturalRhythm   = GetBool(o, "naturalRhythm", k.naturalRhythm);
     k.dispatchMethod  = static_cast<KeyDispatchMethod>(std::clamp(GetNum<int>(o, "dispatchMethod", 0), 0, 1));
     k.activation      = static_cast<ActivationMode>(std::clamp(GetNum<int>(o, "activation", 1), 0, 1));
     k.hotkey          = ReadHotkey(o, "hotkey", k.hotkey);

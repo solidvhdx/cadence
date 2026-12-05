@@ -124,6 +124,18 @@ std::optional<ScreenPoint> Win32InputSink::CursorPos() {
     return ScreenPoint{p.x, p.y};
 }
 
+std::optional<WindowRect> Win32InputSink::ForegroundClientRect() {
+    HWND fg = GetForegroundWindow();
+    if (!fg) return std::nullopt;
+    RECT cr{};
+    POINT origin{0, 0};
+    if (!GetClientRect(fg, &cr) || !ClientToScreen(fg, &origin)) return std::nullopt;
+    const int32_t cw = cr.right - cr.left;
+    const int32_t ch = cr.bottom - cr.top;
+    if (cw <= 0 || ch <= 0) return std::nullopt;
+    return WindowRect{origin.x, origin.y, cw, ch};
+}
+
 void Win32InputSink::ReleaseAll() {
     m_keys.ReleaseAll();
     const uint8_t held = m_heldButtons.exchange(0, std::memory_order_acq_rel);
